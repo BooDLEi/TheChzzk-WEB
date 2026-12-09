@@ -317,7 +317,7 @@ class ChannelUI {
       if (data.success && data.isOnline) {
         // Stream is LIVE!
         this.channelLiveBadge.style.display = 'block';
-        this.channelLiveStatusText.textContent = `LIVE 생방송 중 (${(data.userCount || 0).toLocaleString()}명 시청)`;
+        this.channelLiveStatusText.textContent = `LIVE 생방송 중 (${(data.userCount || 0).toLocaleString()}명 시청)${data.adult ? ' · 19세 제한' : ''}`;
         this.channelLiveStatusText.style.color = 'var(--danger-color)';
 
         this.channelMultiviewBtn.style.display = 'inline-flex';
@@ -330,6 +330,14 @@ class ChannelUI {
         if (streamUrl) {
           this.startLivePlayer(streamUrl);
         }
+      } else if (data.isOnline && data.adultBlocked) {
+        // Live 19+ stream blocked due to missing login/adult verification
+        this.channelLiveBadge.style.display = 'block';
+        this.channelLiveStatusText.textContent = `LIVE 생방송 중 · 19세 연령 제한 (${(data.userCount || 0).toLocaleString()}명 시청)`;
+        this.channelLiveStatusText.style.color = '#f87171';
+        this.channelMultiviewBtn.style.display = 'inline-flex';
+        this.channelLivePlayerSection.style.display = 'none';
+        this.destroyLivePlayer();
       } else {
         // Offline
         this.channelLiveBadge.style.display = 'none';

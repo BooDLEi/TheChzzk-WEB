@@ -30,20 +30,46 @@ const ICONS = {
   spinner: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10" stroke-opacity="0.25"/><path d="M12 2a10 10 0 0 1 10 10" stroke-linecap="round"/></svg>`,
   film: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="2" width="20" height="20" rx="2.18" ry="2.18"/><line x1="7" y1="2" x2="7" y2="22"/><line x1="17" y1="2" x2="17" y2="22"/><line x1="2" y1="12" x2="22" y2="12"/></svg>`,
   user: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-  liveDot: `<svg width="8" height="8" viewBox="0 0 16 16" fill="currentColor" style="flex-shrink:0;"><circle cx="8" cy="8" r="6"/></svg>`
+  liveDot: `<svg width="8" height="8" viewBox="0 0 16 16" fill="currentColor" style="flex-shrink:0;"><circle cx="8" cy="8" r="6"/></svg>`,
+  starOutline: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+  starFilled: `<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+  swap: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 8 16 13"/><line x1="21" y1="8" x2="7" y2="8"/><polyline points="8 21 3 16 8 11"/><line x1="3" y1="16" x2="17" y2="16"/></svg>`,
+  resizeDiag: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
+  grid: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>`,
+  tidy: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="11" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/></svg>`
 };
+
+const MV_STATE_STORAGE_KEY = 'chzzk_multiview_state_v2';
+const MV_CUSTOM_PRESETS_KEY = 'chzzk_mv_custom_presets_v1';
 
 class MultiViewManager {
   constructor() {
-    // Dynamic Slots: Start with single mode (1 slot) by default when empty
+    this.GRID_COLS = 24;
+    this.GRID_BASE_ROWS = 12;
+    this.MIN_GW = 3;
+    this.MIN_GH = 2;
+
+    // Unified Snap Grid + Edit Mode + Presets
+    this.editMode = false; // default locked
+    this.activePreset = 'equal'; // 'equal' | '1main' | '2main' | '3main' | 'custom'
+    this.autoExpandDeadSpace = true;
+    this.lastFocusedMainIndex = null;
+
+    // Dynamic Slots
     this.slotCount = 1;
     this.slots = [this.createEmptySlotState(0)];
     this.targetSlotIndex = null;
     this.draggedSlotIndex = null;
     this.activeChatChannelId = null;
-    this.layoutMode = 'auto'; // 'auto' (정렬 모드) | 'focus' | 'custom' (자유 모드)
-    this.gridColFractions = null;
-    this.gridRowFractions = null;
+
+    // Solo / Volume OSD / Debounced Save
+    this._soloState = { active: false, slotIndex: null, prevMuted: null };
+    this._audioCtx = null;
+    this._videoAnalysers = new WeakMap();
+    this._vuRafId = null;
+    this._lastVuTick = 0;
+    this._volumeOsdTimers = {};
+    this._saveStateTimer = null;
 
     // PiP Mini-Player State
     this.pipActiveSlot = null;
@@ -53,10 +79,13 @@ class MultiViewManager {
     this.channelEmojiCache = {};
 
     this.initElements();
+    this.loadMultiviewState();
     this.bindEvents();
+    this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
+    this.updateAudioMixerBadge();
 
     // Periodic live viewer count updater (every 30 seconds)
     this._viewerCountTimer = setInterval(() => {
@@ -70,13 +99,21 @@ class MultiViewManager {
     this.slotSelectionBanner = document.getElementById('slotSelectionBanner');
     this.slotSelectionText = document.getElementById('slotSelectionText');
     this.muteAllSlotsBtn = document.getElementById('muteAllSlotsBtn');
-    this.slotCountDisplay = document.getElementById('slotCountDisplay');
 
-    // Layout Mode Buttons
-    this.layoutAutoBtn = document.getElementById('layoutModeEqualBtn') || document.getElementById('layoutAutoBtn');
-    this.layoutFocusBtn = document.getElementById('layoutModeFocusBtn') || document.getElementById('layoutFocusBtn');
-    this.layoutCustomBtn = document.getElementById('layoutModeCustomBtn') || document.getElementById('layoutCustomBtn');
-    this.alignSlotsBtn = document.getElementById('alignSlotsBtn');
+    // New 3-Zone Toolbar Controls
+    this.mvLayoutPresetWrap = document.getElementById('mvLayoutPresetWrap');
+    this.mvLayoutPresetBtn = document.getElementById('mvLayoutPresetBtn');
+    this.mvLayoutPresetLabel = document.getElementById('mvLayoutPresetLabel');
+    this.mvLayoutPresetMenu = document.getElementById('mvLayoutPresetMenu');
+    this.mvAutoExpandDeadSpaceToggle = document.getElementById('mvAutoExpandDeadSpaceToggle');
+    this.mvTidyBtn = document.getElementById('mvTidyBtn');
+    this.mvEditModeToggle = document.getElementById('mvEditModeToggle');
+    this.mvAudioMixerWrap = document.getElementById('mvAudioMixerWrap');
+    this.mvAudioMixerBtn = document.getElementById('mvAudioMixerBtn');
+    this.mvActiveAudioCount = document.getElementById('mvActiveAudioCount');
+    this.mvAudioMixerPopover = document.getElementById('mvAudioMixerPopover');
+    this.mvAudioMixerList = document.getElementById('mvAudioMixerList');
+    this.mvAudioMixerSub = document.getElementById('mvAudioMixerSub');
 
     // PiP Mini Player Elements
     this.pipMiniPlayer = document.getElementById('pipMiniPlayer');
@@ -94,19 +131,97 @@ class MultiViewManager {
       this.muteAllSlotsBtn.addEventListener('click', () => this.muteAll());
     }
 
-    // Layout Mode Buttons
-    if (this.layoutAutoBtn) {
-      this.layoutAutoBtn.addEventListener('click', () => this.setLayoutMode('auto'));
+    // Center Toolbar: Layout Presets Dropdown
+    if (this.mvLayoutPresetBtn && this.mvLayoutPresetMenu) {
+      this.mvLayoutPresetBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = this.mvLayoutPresetMenu.style.display === 'block';
+        this.closeToolbarPopovers();
+        if (!isOpen) {
+          this.refreshCustomPresetMenuUI();
+          this.mvLayoutPresetMenu.style.display = 'block';
+        }
+      });
+
+      this.mvLayoutPresetMenu.querySelectorAll('[data-preset]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          const preset = btn.dataset.preset;
+          this.applyLayoutPreset(preset, { preserveMainFlags: false });
+          this.closeToolbarPopovers();
+        });
+      });
+
+      this.mvLayoutPresetMenu.querySelectorAll('[data-preset-slot]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.loadCustomPreset(btn.dataset.presetSlot);
+          this.closeToolbarPopovers();
+        });
+      });
+
+      this.mvLayoutPresetMenu.querySelectorAll('[data-save-preset]').forEach(btn => {
+        btn.addEventListener('click', (e) => {
+          e.stopPropagation();
+          this.saveCustomPreset(btn.dataset.savePreset);
+        });
+      });
     }
-    if (this.layoutFocusBtn) {
-      this.layoutFocusBtn.addEventListener('click', () => this.setLayoutMode('focus'));
+
+    if (this.mvAutoExpandDeadSpaceToggle) {
+      this.mvAutoExpandDeadSpaceToggle.addEventListener('change', (e) => {
+        e.stopPropagation();
+        this.autoExpandDeadSpace = Boolean(e.target.checked);
+        if (this.activePreset !== 'custom') {
+          this.applyLayoutPreset(this.activePreset, { preserveMainFlags: true });
+        } else {
+          this.saveMultiviewState();
+        }
+      });
     }
-    if (this.layoutCustomBtn) {
-      this.layoutCustomBtn.addEventListener('click', () => this.setLayoutMode('custom'));
+
+    if (this.mvTidyBtn) {
+      this.mvTidyBtn.addEventListener('click', () => this.tidySnapGrid());
     }
-    if (this.alignSlotsBtn) {
-      this.alignSlotsBtn.addEventListener('click', () => this.alignCustomSlots());
+
+    if (this.mvEditModeToggle) {
+      this.mvEditModeToggle.addEventListener('change', (e) => {
+        this.setEditMode(e.target.checked);
+      });
     }
+
+    // Right Toolbar: Active Audio Mini Mixer Popover
+    if (this.mvAudioMixerBtn && this.mvAudioMixerPopover) {
+      this.mvAudioMixerBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = this.mvAudioMixerPopover.style.display === 'block';
+        this.closeToolbarPopovers();
+        if (!isOpen) {
+          this.renderAudioMixerPopover();
+          this.mvAudioMixerPopover.style.display = 'block';
+        }
+      });
+      this.mvAudioMixerPopover.addEventListener('click', (e) => e.stopPropagation());
+    }
+
+    // Close toolbar popovers on outside click or Escape
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('#mvLayoutPresetWrap, #mvAudioMixerWrap')) {
+        this.closeToolbarPopovers();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        this.closeToolbarPopovers();
+      }
+    });
+
+    // Unlock Web Audio API on first user gesture
+    const resumeAudioOnce = () => {
+      this.ensureAudioContextRunning();
+    };
+    document.addEventListener('pointerdown', resumeAudioOnce, { passive: true });
+    document.addEventListener('keydown', resumeAudioOnce, { passive: true });
 
     // PiP Mini Player Events
     if (this.pipMuteBtn) {
@@ -161,7 +276,15 @@ class MultiViewManager {
         return;
       }
       if (data.type === 'yt_dblclick') {
-        this.toggleFullscreen(slotIndex);
+        if (document.fullscreenElement) {
+          this.toggleFullscreen(slotIndex);
+          return;
+        }
+        if (!slot.isMain && this.getTargetMainIndex(slotIndex) !== -1) {
+          this.quickSwapWithMain(slotIndex);
+        } else {
+          this.toggleFullscreen(slotIndex);
+        }
         return;
       }
 
@@ -216,9 +339,27 @@ class MultiViewManager {
             if (endEl) endEl.style.display = 'none';
           }
           if (btn) btn.innerHTML = ICONS.pause;
+          if (!slot._ytAudioSynced && slot.iframeEl && slot.iframeEl.contentWindow) {
+            slot._ytAudioSynced = true;
+            const masterVol = (window.app && typeof window.app.masterYTVolume === 'number') ? window.app.masterYTVolume : 1.0;
+            const effMuted = this.isSlotEffectivelyMuted(slot);
+            try {
+              slot.iframeEl.contentWindow.postMessage({
+                action: effMuted ? 'mute' : 'unmute',
+                slotIndex: slotIndex
+              }, '*');
+              slot.iframeEl.contentWindow.postMessage({
+                action: 'setVolume',
+                slotIndex: slotIndex,
+                volume: effMuted ? 0 : Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * masterVol * 100)
+              }, '*');
+            } catch (_) {}
+          }
+          this.syncSlotVuBars(slotIndex);
         } else if (data.state === 'paused') {
           slot.isPlaying = false;
           if (btn) btn.innerHTML = ICONS.play;
+          this.syncSlotVuBars(slotIndex);
         } else if (data.state === 'ended') {
           if (slot.ytLoop) {
             this.replayYouTubeSlot(slotIndex);
@@ -309,260 +450,581 @@ class MultiViewManager {
       }
     });
 
-    // Freeform Canvas Drop Listener (Dropping on empty workspace space)
-    if (this.playersGrid) {
-      this.playersGrid.addEventListener('dragover', (e) => {
-        e.preventDefault();
-        e.dataTransfer.dropEffect = 'move';
-      });
-
-      this.playersGrid.addEventListener('drop', (e) => {
-        if (this.draggedSlotIndex === null) return;
-        const fromIndex = this.draggedSlotIndex;
-        const slot = this.slots[fromIndex];
-        if (!slot) return;
-
-        if (this.layoutMode !== 'custom') {
-          this.setLayoutMode('custom');
-        }
-
-        const gridRect = this.playersGrid.getBoundingClientRect();
-        const dropX = e.clientX - gridRect.left - (this.dragOffsetX || 0) + this.playersGrid.scrollLeft;
-        const dropY = e.clientY - gridRect.top - (this.dragOffsetY || 0) + this.playersGrid.scrollTop;
-
-        slot.x = Math.max(0, Math.round(dropX));
-        slot.y = Math.max(0, Math.round(dropY));
-
-        const slotEl = document.getElementById(`slot-${fromIndex}`);
-        if (slotEl) {
-          slotEl.style.position = 'absolute';
-          slotEl.style.left = `${slot.x}px`;
-          slotEl.style.top = `${slot.y}px`;
-          if (slot.w) slotEl.style.width = `${slot.w}px`;
-          if (slot.h) slotEl.style.height = `${slot.h}px`;
-        }
-
-        this.updateGridLayout();
-      });
-    }
-
     this.initPiPControls();
   }
 
-  // ================= Layout Mode & Dynamic Grid =================
-  setLayoutMode(mode) {
-    if (mode !== 'custom' && typeof this.exitTouchSlotEditMode === 'function') {
+  // ================= Toolbar Popovers & State Persistence =================
+  closeToolbarPopovers() {
+    if (this.mvLayoutPresetMenu) this.mvLayoutPresetMenu.style.display = 'none';
+    if (this.mvAudioMixerPopover) this.mvAudioMixerPopover.style.display = 'none';
+  }
+
+  getPresetDisplayName(preset) {
+    const map = {
+      equal: '균등 분할',
+      '1main': '1메인',
+      '2main': '2메인',
+      '3main': '3메인+',
+      custom: '사용자 배치'
+    };
+    return map[preset] || '균등 분할';
+  }
+
+  updateToolbarStateUI() {
+    if (this.mvEditModeToggle) {
+      this.mvEditModeToggle.checked = Boolean(this.editMode);
+    }
+    if (this.mvLayoutPresetLabel) {
+      this.mvLayoutPresetLabel.textContent = this.getPresetDisplayName(this.activePreset);
+    }
+    if (this.mvAutoExpandDeadSpaceToggle) {
+      this.mvAutoExpandDeadSpaceToggle.checked = Boolean(this.autoExpandDeadSpace);
+    }
+    if (this.mvLayoutPresetMenu) {
+      this.mvLayoutPresetMenu.querySelectorAll('[data-preset]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.preset === this.activePreset);
+      });
+    }
+    if (this.playersGrid) {
+      this.playersGrid.classList.toggle('edit-mode-active', Boolean(this.editMode));
+    }
+    this.refreshCustomPresetMenuUI();
+  }
+
+  setEditMode(enabled) {
+    this.editMode = Boolean(enabled);
+    if (!this.editMode && typeof this.exitTouchSlotEditMode === 'function') {
       this.exitTouchSlotEditMode();
     }
-    this.layoutMode = mode;
-    [this.layoutAutoBtn, this.layoutFocusBtn, this.layoutCustomBtn].forEach(btn => {
-      if (btn) btn.classList.remove('active');
-    });
+    this.updateToolbarStateUI();
+    this.saveMultiviewState();
+  }
 
-    if (mode === 'auto' && this.layoutAutoBtn) this.layoutAutoBtn.classList.add('active');
-    if (mode === 'focus' && this.layoutFocusBtn) this.layoutFocusBtn.classList.add('active');
-    if (mode === 'custom' && this.layoutCustomBtn) this.layoutCustomBtn.classList.add('active');
+  saveMultiviewState() {
+    try {
+      const payload = {
+        version: 2,
+        editMode: Boolean(this.editMode),
+        activePreset: this.activePreset || 'equal',
+        autoExpandDeadSpace: Boolean(this.autoExpandDeadSpace),
+        slotCount: this.slotCount,
+        slots: this.slots.slice(0, this.slotCount).map(s => ({
+          gx: typeof s.gx === 'number' ? s.gx : 0,
+          gy: typeof s.gy === 'number' ? s.gy : 0,
+          gw: typeof s.gw === 'number' ? s.gw : this.GRID_COLS,
+          gh: typeof s.gh === 'number' ? s.gh : this.GRID_BASE_ROWS,
+          isMain: Boolean(s.isMain),
+          volume: typeof s.volume === 'number' ? s.volume : 1.0,
+          muted: Boolean(s.muted)
+        }))
+      };
+      localStorage.setItem(MV_STATE_STORAGE_KEY, JSON.stringify(payload));
+    } catch (_) {}
+  }
 
-    if (mode === 'custom') {
-      this.initCustomPositionsFromCurrent();
+  loadMultiviewState() {
+    try {
+      const raw = localStorage.getItem(MV_STATE_STORAGE_KEY);
+      if (!raw) {
+        this.computePresetLayout(this.activePreset, { preserveMainFlags: false });
+        return;
+      }
+      const data = JSON.parse(raw);
+      if (!data || typeof data !== 'object') {
+        this.computePresetLayout(this.activePreset, { preserveMainFlags: false });
+        return;
+      }
+      this.editMode = Boolean(data.editMode);
+      this.activePreset = ['equal', '1main', '2main', '3main', 'custom'].includes(data.activePreset) ? data.activePreset : 'equal';
+      this.autoExpandDeadSpace = data.autoExpandDeadSpace !== undefined ? Boolean(data.autoExpandDeadSpace) : true;
+
+      const savedSlots = Array.isArray(data.slots) ? data.slots : [];
+      const targetCount = Math.max(1, Math.min(12, parseInt(data.slotCount || savedSlots.length || 1, 10) || 1));
+      this.slots = [];
+      for (let i = 0; i < targetCount; i++) {
+        const s = this.createEmptySlotState(i);
+        const saved = savedSlots[i];
+        if (saved && typeof saved === 'object') {
+          const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS, parseInt(saved.gw, 10) || this.GRID_COLS));
+          const gh = Math.max(this.MIN_GH, Math.min(24, parseInt(saved.gh, 10) || this.GRID_BASE_ROWS));
+          const gx = Math.max(0, Math.min(this.GRID_COLS - gw, parseInt(saved.gx, 10) || 0));
+          const gy = Math.max(0, Math.min(40, parseInt(saved.gy, 10) || 0));
+          s.gx = gx;
+          s.gy = gy;
+          s.gw = gw;
+          s.gh = gh;
+          s.isMain = Boolean(saved.isMain);
+          if (typeof saved.volume === 'number' && isFinite(saved.volume)) {
+            s.volume = Math.max(0, Math.min(1, saved.volume));
+            s._hasSavedAudio = true;
+          }
+          if (typeof saved.muted === 'boolean') {
+            s.muted = saved.muted;
+            s._hasSavedAudio = true;
+          }
+        }
+        this.slots.push(s);
+      }
+      this.slotCount = this.slots.length;
+      if (savedSlots.length !== targetCount) {
+        this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
+      }
+    } catch (_) {
+      this.slots = [this.createEmptySlotState(0)];
+      this.slotCount = 1;
+      this.computePresetLayout('equal', { preserveMainFlags: false });
     }
+  }
 
-    this.updateGridLayout();
+  getCustomPresetsMap() {
+    try {
+      const raw = localStorage.getItem(MV_CUSTOM_PRESETS_KEY);
+      const parsed = raw ? JSON.parse(raw) : {};
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
 
-    // Check if slots already exist in DOM. If so, update styles in-place to NEVER reload iframes/videos (User Request 2)
-    let allSlotsExist = true;
-    for (let i = 0; i < this.slotCount; i++) {
-      if (!document.getElementById(`slot-${i}`)) {
-        allSlotsExist = false;
-        break;
+  refreshCustomPresetMenuUI() {
+    const map = this.getCustomPresetsMap();
+    for (let id = 1; id <= 3; id++) {
+      const descEl = document.getElementById(`mvCustomPresetDesc${id}`);
+      if (!descEl) continue;
+      const entry = map[String(id)];
+      if (entry && Array.isArray(entry.slots)) {
+        const mainCnt = entry.slots.filter(s => s.isMain).length;
+        descEl.textContent = `${entry.slotCount || entry.slots.length}슬롯 · 메인 ${mainCnt}`;
+      } else {
+        descEl.textContent = '비어있음';
       }
     }
-    if (allSlotsExist && this.slotCount > 0) {
+  }
+
+  saveCustomPreset(slotNum) {
+    const key = String(slotNum);
+    const map = this.getCustomPresetsMap();
+    map[key] = {
+      slotCount: this.slotCount,
+      activePreset: this.activePreset,
+      savedAt: Date.now(),
+      slots: this.slots.slice(0, this.slotCount).map(s => ({
+        gx: s.gx,
+        gy: s.gy,
+        gw: s.gw,
+        gh: s.gh,
+        isMain: Boolean(s.isMain)
+      }))
+    };
+    try {
+      localStorage.setItem(MV_CUSTOM_PRESETS_KEY, JSON.stringify(map));
+    } catch (_) {}
+    this.refreshCustomPresetMenuUI();
+    if (window.app) window.app.showToast(`현재 배치를 [커스텀 ${key}]에 저장했습니다.`, 'success');
+  }
+
+  loadCustomPreset(slotNum) {
+    const key = String(slotNum);
+    const map = this.getCustomPresetsMap();
+    const entry = map[key];
+    if (!entry || !Array.isArray(entry.slots) || entry.slots.length === 0) {
+      if (window.app) window.app.showToast(`[커스텀 ${key}]에 저장된 배치가 없습니다. 먼저 저장을 눌러주세요.`, 'info');
+      return;
+    }
+
+    const desiredCount = Math.max(1, Math.min(12, entry.slotCount || entry.slots.length));
+    while (this.slots.length < desiredCount) {
+      this.slots.push(this.createEmptySlotState(this.slots.length));
+    }
+    this.slotCount = this.slots.length;
+
+    for (let i = 0; i < this.slotCount; i++) {
+      const presetSlot = entry.slots[i];
+      if (presetSlot) {
+        const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS, parseInt(presetSlot.gw, 10) || 6));
+        const gh = Math.max(this.MIN_GH, Math.min(24, parseInt(presetSlot.gh, 10) || 4));
+        this.slots[i].gw = gw;
+        this.slots[i].gh = gh;
+        this.slots[i].gx = Math.max(0, Math.min(this.GRID_COLS - gw, parseInt(presetSlot.gx, 10) || 0));
+        this.slots[i].gy = Math.max(0, parseInt(presetSlot.gy, 10) || 0);
+        this.slots[i].isMain = Boolean(presetSlot.isMain);
+      } else {
+        this.slots[i].gw = 6;
+        this.slots[i].gh = 4;
+        this.slots[i].gx = 0;
+        this.slots[i].gy = 12 + (i - entry.slots.length) * 4;
+        this.slots[i].isMain = false;
+      }
+    }
+
+    this.activePreset = 'custom';
+    this.tidySnapGrid(false);
+    this.updateToolbarStateUI();
+    this.updateGridLayout();
+    this.renderSlots();
+    this.updateBadge();
+    this.saveMultiviewState();
+    if (window.app) window.app.showToast(`[커스텀 ${key}] 배치를 불러왔습니다.`, 'success');
+  }
+
+  setLayoutMode(mode) {
+    if (mode === 'focus') {
+      this.applyLayoutPreset('1main', { preserveMainFlags: false });
+    } else if (mode === 'custom') {
+      this.setEditMode(true);
+    } else {
+      this.applyLayoutPreset('equal', { preserveMainFlags: false });
+    }
+  }
+
+  distributeWidths(n, totalCols = 24) {
+    if (n <= 0) return [];
+    const base = Math.floor(totalCols / n);
+    const rem = totalCols % n;
+    const arr = [];
+    for (let i = 0; i < n; i++) {
+      arr.push(base + (i < rem ? 1 : 0));
+    }
+    return arr;
+  }
+
+  placeSlotsInRows(slotIndices, startY, totalH, colsPerRow, expandLastRow) {
+    if (!slotIndices || slotIndices.length === 0) return;
+    const numRows = Math.max(1, Math.ceil(slotIndices.length / colsPerRow));
+    const rowH = Math.max(this.MIN_GH, Math.floor(totalH / numRows));
+    const extraH = Math.max(0, totalH - rowH * numRows);
+
+    for (let r = 0; r < numRows; r++) {
+      const slice = slotIndices.slice(r * colsPerRow, (r + 1) * colsPerRow);
+      const isLast = (r === numRows - 1);
+      const widths = (isLast && !expandLastRow && slice.length < colsPerRow)
+        ? new Array(slice.length).fill(Math.max(this.MIN_GW, Math.floor(this.GRID_COLS / colsPerRow)))
+        : this.distributeWidths(slice.length, this.GRID_COLS);
+
+      let curX = 0;
+      const curY = startY + r * rowH + (r > 0 ? Math.min(r, extraH) : 0);
+      const hHere = rowH + (isLast ? Math.max(0, totalH - (r * rowH + rowH)) : 0);
+      slice.forEach((slotIdx, idx) => {
+        const s = this.slots[slotIdx];
+        if (!s) return;
+        const wHere = Math.min(widths[idx] || this.MIN_GW, this.GRID_COLS - curX);
+        s.gx = curX;
+        s.gy = curY;
+        s.gw = Math.max(this.MIN_GW, wHere);
+        s.gh = Math.max(this.MIN_GH, hHere);
+        curX += wHere;
+      });
+    }
+  }
+
+  computePresetLayout(presetName = 'equal', { preserveMainFlags = true } = {}) {
+    const count = this.slotCount;
+    if (count <= 0) return;
+
+    this.activePreset = presetName;
+    const expand = Boolean(this.autoExpandDeadSpace);
+
+    let mainIndices = [];
+    if (!preserveMainFlags) {
+      this.slots.forEach(s => { s.isMain = false; });
+      if (presetName === '1main') {
+        mainIndices = [0];
+      } else if (presetName === '2main') {
+        mainIndices = count >= 2 ? [0, 1] : [0];
+      } else if (presetName === '3main') {
+        const mCnt = Math.min(3, count);
+        for (let k = 0; k < mCnt; k++) mainIndices.push(k);
+      }
+      mainIndices.forEach(idx => {
+        if (this.slots[idx]) this.slots[idx].isMain = true;
+      });
+    } else {
+      for (let i = 0; i < count; i++) {
+        if (this.slots[i].isMain) mainIndices.push(i);
+      }
+      if (presetName === 'equal') {
+        this.slots.forEach(s => { s.isMain = false; });
+        mainIndices = [];
+      } else if (presetName === '1main') {
+        if (mainIndices.length === 0) mainIndices = [0];
+        if (mainIndices.length > 1) mainIndices = [mainIndices[0]];
+      } else if (presetName === '2main') {
+        for (let i = 0; i < count && mainIndices.length < Math.min(2, count); i++) {
+          if (!mainIndices.includes(i)) mainIndices.push(i);
+        }
+        if (mainIndices.length > 2) mainIndices = mainIndices.slice(0, 2);
+      } else if (presetName === '3main') {
+        for (let i = 0; i < count && mainIndices.length < Math.min(3, count); i++) {
+          if (!mainIndices.includes(i)) mainIndices.push(i);
+        }
+      }
+      this.slots.forEach((s, idx) => {
+        s.isMain = mainIndices.includes(idx);
+      });
+    }
+
+    const mainSet = new Set(mainIndices);
+    const subIndices = [];
+    for (let i = 0; i < count; i++) {
+      if (!mainSet.has(i)) subIndices.push(i);
+    }
+
+    if (presetName === 'equal' || mainIndices.length === 0) {
+      let cols = 1;
+      if (count === 1) cols = 1;
+      else if (count === 2) cols = 2;
+      else if (count <= 4) cols = 2;
+      else if (count <= 6) cols = 3;
+      else if (count <= 8) cols = 4;
+      else if (count === 9) cols = 3;
+      else cols = 4;
+      const allIdxs = Array.from({ length: count }, (_, idx) => idx);
+      this.placeSlotsInRows(allIdxs, 0, this.GRID_BASE_ROWS, cols, expand);
+      return;
+    }
+
+    if (presetName === '1main' || mainIndices.length === 1) {
+      const mSlot = this.slots[mainIndices[0]];
+      if (count === 1) {
+        mSlot.gx = 0; mSlot.gy = 0; mSlot.gw = 24; mSlot.gh = 12;
+        return;
+      }
+      if (subIndices.length <= 3) {
+        mSlot.gx = 0; mSlot.gy = 0; mSlot.gw = 16; mSlot.gh = 12;
+        const subRows = subIndices.length;
+        const eachH = Math.floor(12 / subRows);
+        subIndices.forEach((sIdx, pos) => {
+          const s = this.slots[sIdx];
+          s.gx = 16; s.gw = 8; s.gy = pos * eachH;
+          s.gh = (pos === subRows - 1) ? (12 - pos * eachH) : eachH;
+        });
+        return;
+      }
+      mSlot.gx = 0; mSlot.gy = 0; mSlot.gw = 16; mSlot.gh = 8;
+      subIndices.slice(0, 2).forEach((sIdx, pos) => {
+        const s = this.slots[sIdx];
+        s.gx = 16; s.gw = 8; s.gy = pos * 4; s.gh = 4;
+      });
+      const bottomSubs = subIndices.slice(2);
+      const bottomCols = Math.min(6, Math.max(bottomSubs.length, 3));
+      this.placeSlotsInRows(bottomSubs, 8, 4, bottomCols, expand);
+      return;
+    }
+
+    if (presetName === '2main' || mainIndices.length === 2) {
+      const m1 = this.slots[mainIndices[0]];
+      const m2 = this.slots[mainIndices[1]];
+      if (subIndices.length === 0) {
+        m1.gx = 0; m1.gy = 0; m1.gw = 12; m1.gh = 12;
+        m2.gx = 12; m2.gy = 0; m2.gw = 12; m2.gh = 12;
+        return;
+      }
+      const needTwoSubRows = subIndices.length > 6;
+      const mainH = needTwoSubRows ? 6 : 8;
+      m1.gx = 0; m1.gy = 0; m1.gw = 12; m1.gh = mainH;
+      m2.gx = 12; m2.gy = 0; m2.gw = 12; m2.gh = mainH;
+      const colsPerRow = needTwoSubRows ? Math.ceil(subIndices.length / 2) : Math.max(subIndices.length, expand ? subIndices.length : 5);
+      this.placeSlotsInRows(subIndices, mainH, 12 - mainH, Math.min(6, colsPerRow), expand);
+      return;
+    }
+
+    const hasSubs = subIndices.length > 0;
+    const mainTotalH = hasSubs ? (subIndices.length > 6 ? 6 : 8) : 12;
+    const mainCols = mainIndices.length <= 3 ? mainIndices.length : Math.ceil(mainIndices.length / 2);
+    this.placeSlotsInRows(mainIndices, 0, mainTotalH, mainCols, true);
+    if (hasSubs) {
+      const subCols = subIndices.length > 6 ? Math.ceil(subIndices.length / 2) : Math.max(subIndices.length, 4);
+      this.placeSlotsInRows(subIndices, mainTotalH, 12 - mainTotalH, Math.min(6, subCols), expand);
+    }
+  }
+
+  applyLayoutPreset(presetName = 'equal', { preserveMainFlags = false } = {}) {
+    this.computePresetLayout(presetName, { preserveMainFlags });
+    this.updateToolbarStateUI();
+    this.updateGridLayout();
+
+    const allExist = this.slots.slice(0, this.slotCount).every((s, idx) => Boolean(s.slotEl || document.getElementById(`slot-${idx}`)));
+    if (allExist && this.slotCount > 0) {
       this.applySlotLayoutStyles();
+      for (let i = 0; i < this.slotCount; i++) {
+        this.syncSlotMainBadgeUI(i);
+      }
     } else {
       this.renderSlots();
     }
-    // No toast notification on layout mode change (Request 5)
+    this.saveMultiviewState();
   }
 
-  applySlotLayoutStyles() {
-    if (!this.playersGrid) return;
+  getTargetMainIndex(excludeIndex = -1) {
+    const mainIdxs = [];
     for (let i = 0; i < this.slotCount; i++) {
-      const slot = this.slots[i];
-      slot.index = i;
-      const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
-      if (!slotEl) continue;
-
-      const spanClass = slot.spanMode && slot.spanMode !== '1x1' ? `slot-span-${slot.spanMode}` : '';
-      const pipClass = (this.pipActiveSlot === slot && slot.type === 'youtube') ? 'pip-hosted-slot' : '';
-      const editClass = (this.layoutMode === 'custom' && this.touchEditingSlotIndex === i) ? 'touch-slot-edit-mode' : '';
-      slotEl.className = `player-slot ${slot.active ? 'active-stream' : ''} ${spanClass} ${pipClass} ${editClass}`.trim();
-      slotEl.id = `slot-${i}`;
-      slotEl.style.order = `${i}`;
-
-      if (this.layoutMode === 'custom') {
-        slotEl.style.position = 'absolute';
-        if (slot.x !== null && slot.y !== null && slot.w !== null && slot.h !== null) {
-          slotEl.style.left = `${slot.x}px`;
-          slotEl.style.top = `${slot.y}px`;
-          slotEl.style.width = `${slot.w}px`;
-          slotEl.style.height = `${slot.h}px`;
-        } else {
-          const defW = 380;
-          const defH = 240;
-          const defX = 14 + (i % 3) * (defW + 12);
-          const defY = 14 + Math.floor(i / 3) * (defH + 12);
-          slot.w = defW; slot.h = defH; slot.x = defX; slot.y = defY;
-          slotEl.style.left = `${defX}px`;
-          slotEl.style.top = `${defY}px`;
-          slotEl.style.width = `${defW}px`;
-          slotEl.style.height = `${defH}px`;
-        }
-      } else {
-        slotEl.style.position = '';
-        slotEl.style.left = '';
-        slotEl.style.top = '';
-        slotEl.style.width = '';
-        slotEl.style.height = '';
-        if (this.layoutMode === 'focus') {
-          const focusData = this.getFocusLayout(this.slotCount);
-          if (focusData.slots[i]) {
-            slotEl.style.gridColumn = focusData.slots[i].col;
-            slotEl.style.gridRow = focusData.slots[i].row;
-          }
-        } else {
-          slotEl.style.gridColumn = '';
-          slotEl.style.gridRow = '';
-        }
+      if (i !== excludeIndex && this.slots[i] && this.slots[i].isMain) {
+        mainIdxs.push(i);
       }
+    }
+    if (mainIdxs.length === 0) return -1;
+    if (this.lastFocusedMainIndex !== null && mainIdxs.includes(this.lastFocusedMainIndex)) {
+      return this.lastFocusedMainIndex;
+    }
+    return mainIdxs[0];
+  }
+
+  toggleMainSlot(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot) return;
+    slot.isMain = !slot.isMain;
+    if (slot.isMain) {
+      this.lastFocusedMainIndex = slotIndex;
+    } else if (this.lastFocusedMainIndex === slotIndex) {
+      this.lastFocusedMainIndex = null;
+    }
+
+    const mainCount = this.slots.slice(0, this.slotCount).filter(s => s.isMain).length;
+    let nextPreset = 'equal';
+    if (mainCount === 1) nextPreset = '1main';
+    else if (mainCount === 2) nextPreset = '2main';
+    else if (mainCount >= 3) nextPreset = '3main';
+
+    this.applyLayoutPreset(nextPreset, { preserveMainFlags: true });
+    if (window.app) {
+      window.app.showToast(
+        slot.isMain
+          ? `[슬롯 ${slotIndex + 1}] 메인으로 지정되었습니다. (${this.getPresetDisplayName(nextPreset)})`
+          : `[슬롯 ${slotIndex + 1}] 메인 지정이 해제되었습니다.`,
+        'info'
+      );
     }
   }
 
-  initCustomPositionsFromCurrent() {
-    if (!this.playersGrid) return;
-    const gridRect = this.playersGrid.getBoundingClientRect();
-    const isTouchOrMobile = document.documentElement.classList.contains('is-touch-mobile') || document.documentElement.classList.contains('is-android-apk') || window.innerWidth <= 960;
-    const availW = Math.max(260, Math.round((this.playersGrid.clientWidth || window.innerWidth) - 24));
-    for (let i = 0; i < this.slotCount; i++) {
-      const slot = this.slots[i];
-      const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
-      if (slotEl && slot.w === null && slot.h === null) {
-        const rect = slotEl.getBoundingClientRect();
-        if (rect.width > 20 && rect.height > 20) {
-          slot.w = Math.round(rect.width);
-          slot.h = Math.round(rect.height);
-          slot.x = Math.max(10, Math.round(rect.left - gridRect.left + this.playersGrid.scrollLeft));
-          slot.y = Math.max(10, Math.round(rect.top - gridRect.top + this.playersGrid.scrollTop));
-          continue;
+  swapSlotAction(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot || this.slotCount <= 1) return;
+    if (!slot.isMain) {
+      const targetMain = this.getTargetMainIndex(slotIndex);
+      if (targetMain !== -1) {
+        this.swapSlotPositions(slotIndex, targetMain);
+        return;
+      }
+    }
+    const nextIdx = (slotIndex + 1) % this.slotCount;
+    this.swapSlotPositions(slotIndex, nextIdx);
+  }
+
+  quickSwapWithMain(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot || slot.isMain) return;
+    const targetMain = this.getTargetMainIndex(slotIndex);
+    if (targetMain === -1) return;
+    this.swapSlotPositions(slotIndex, targetMain);
+  }
+
+  swapSlotPositions(fromIndex, toIndex) {
+    if (fromIndex < 0 || toIndex < 0 || fromIndex >= this.slotCount || toIndex >= this.slotCount || fromIndex === toIndex) return;
+    const slotA = this.slots[fromIndex];
+    const slotB = this.slots[toIndex];
+    if (!slotA || !slotB) return;
+
+    const boxA = { gx: slotA.gx, gy: slotA.gy, gw: slotA.gw, gh: slotA.gh, isMain: slotA.isMain };
+    const boxB = { gx: slotB.gx, gy: slotB.gy, gw: slotB.gw, gh: slotB.gh, isMain: slotB.isMain };
+
+    slotA.gx = boxB.gx; slotA.gy = boxB.gy; slotA.gw = boxB.gw; slotA.gh = boxB.gh; slotA.isMain = boxB.isMain;
+    slotB.gx = boxA.gx; slotB.gy = boxA.gy; slotB.gw = boxA.gw; slotB.gh = boxA.gh; slotB.isMain = boxA.isMain;
+
+    slotA.index = toIndex;
+    slotB.index = fromIndex;
+    this.slots[fromIndex] = slotB;
+    this.slots[toIndex] = slotA;
+
+    if (slotA.isMain) this.lastFocusedMainIndex = toIndex;
+    else if (slotB.isMain) this.lastFocusedMainIndex = fromIndex;
+
+    this.updateGridLayout();
+    this.renderSlots();
+    this.updateAudioMixerBadge();
+    this.saveMultiviewState();
+  }
+
+  resolveGridCollisions(anchorSlot) {
+    if (!anchorSlot) return;
+    const anchorIdx = this.slots.indexOf(anchorSlot);
+    const ordered = this.slots
+      .slice(0, this.slotCount)
+      .filter((_, idx) => idx !== anchorIdx)
+      .sort((a, b) => (a.gy - b.gy) || (a.gx - b.gx));
+
+    const placed = [anchorSlot];
+    for (const s of ordered) {
+      const overlapsPlaced = (candX, candY) => {
+        if (candX < 0 || candY < 0 || candX + s.gw > this.GRID_COLS) return true;
+        return placed.some(p =>
+          candX < (p.gx + p.gw) && (candX + s.gw) > p.gx &&
+          candY < (p.gy + p.gh) && (candY + s.gh) > p.gy
+        );
+      };
+      if (!overlapsPlaced(s.gx, s.gy)) {
+        placed.push(s);
+        continue;
+      }
+      let placedOk = false;
+      for (let candY = Math.max(0, s.gy); candY < 60 && !placedOk; candY++) {
+        if (!overlapsPlaced(s.gx, candY)) {
+          s.gy = candY;
+          placedOk = true;
+          break;
+        }
+        for (let candX = 0; candX <= this.GRID_COLS - s.gw; candX++) {
+          if (!overlapsPlaced(candX, candY)) {
+            s.gx = candX;
+            s.gy = candY;
+            placedOk = true;
+            break;
+          }
         }
       }
-      if (slot.w === null || slot.h === null) {
-        if (isTouchOrMobile) {
-          const w = Math.min(420, availW);
-          const h = Math.max(160, Math.round(w * 9 / 16));
-          slot.w = w;
-          slot.h = h;
-          slot.x = 12;
-          slot.y = 12 + i * (h + 12);
-        } else {
-          slot.w = 380;
-          slot.h = 240;
-          slot.x = (i % 3) * 392 + 14;
-          slot.y = Math.floor(i / 3) * 252 + 14;
+      placed.push(s);
+    }
+  }
+
+  tidySnapGrid(showFeedback = true) {
+    if (this.slotCount <= 0) return;
+
+    const ordered = this.slots
+      .slice(0, this.slotCount)
+      .sort((a, b) => (a.gy - b.gy) || (a.gx - b.gx) || (a.index - b.index));
+
+    const placed = [];
+    for (const s of ordered) {
+      s.gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS, s.gw || 6));
+      s.gh = Math.max(this.MIN_GH, Math.min(24, s.gh || 4));
+      let found = false;
+      for (let y = 0; y < 60 && !found; y++) {
+        for (let x = 0; x <= this.GRID_COLS - s.gw; x++) {
+          const hits = placed.some(p =>
+            x < (p.gx + p.gw) && (x + s.gw) > p.gx &&
+            y < (p.gy + p.gh) && (y + s.gh) > p.gy
+          );
+          if (!hits) {
+            s.gx = x;
+            s.gy = y;
+            found = true;
+            break;
+          }
         }
       }
+      placed.push(s);
+    }
+
+    this.updateGridLayout();
+    this.applySlotLayoutStyles();
+    this.saveMultiviewState();
+
+    if (showFeedback && window.app && typeof window.app.showToast === 'function') {
+      window.app.showToast('슬롯 크기를 유지한 채 빈틈을 정리했습니다.', 'info');
     }
   }
 
   alignCustomSlots() {
-    if (this.slotCount <= 0) return;
-
-    const count = this.slotCount;
-    let cols = 1;
-    if (count === 1) cols = 1;
-    else if (count === 2) cols = 2;
-    else if (count <= 4) cols = 2;
-    else if (count <= 6) cols = 3;
-    else if (count <= 9) cols = 3;
-    else if (count <= 12) cols = 4;
-    else cols = Math.ceil(Math.sqrt(count));
-    const rows = Math.max(1, Math.ceil(count / cols));
-
-    // Reset grid fractions for tidy alignment
-    this.gridColFractions = new Array(cols).fill(1.0);
-    this.gridRowFractions = new Array(rows).fill(1.0);
-
-    const gridWidth = (this.playersGrid && this.playersGrid.clientWidth > 200) ? this.playersGrid.clientWidth : 1200;
-    const gridHeight = (this.playersGrid && this.playersGrid.clientHeight > 200) ? this.playersGrid.clientHeight : 700;
-    const gap = 8;
-    const pad = 10;
-
-    const availW = Math.max(100, gridWidth - pad * 2 - (cols - 1) * gap);
-    const availH = Math.max(100, gridHeight - pad * 2 - (rows - 1) * gap);
-    const colW = Math.floor(availW / cols);
-    const rowH = Math.floor(availH / rows);
-
-    for (let i = 0; i < count; i++) {
-      const slot = this.slots[i];
-      const col = i % cols;
-      const row = Math.floor(i / cols);
-      slot.x = pad + col * (colW + gap);
-      slot.y = pad + row * (rowH + gap);
-      slot.w = colW;
-      slot.h = rowH;
-    }
-
-    if (this.layoutMode === 'custom') {
-      this.playersGrid.style.minWidth = '100%';
-      this.playersGrid.style.minHeight = '100%';
-      this.applySlotLayoutStyles();
-    } else {
-      this.updateGridLayout();
-    }
-
-    if (window.app && typeof window.app.showToast === 'function') {
-      window.app.showToast('슬롯들이 한 화면에 깔끔하게 정렬되었습니다.', 'info');
-    }
-  }
-
-  preventOverlap(slotIndex) {
-    const slot = this.slots[slotIndex];
-    if (!slot || slot.x === null || slot.y === null || slot.w === null || slot.h === null) return;
-
-    const gap = 12;
-    let moved = false;
-    for (let pass = 0; pass < 3; pass++) {
-      for (let i = 0; i < this.slotCount; i++) {
-        if (i === slotIndex) continue;
-        const other = this.slots[i];
-        if (other.x === null || other.y === null || other.w === null || other.h === null) continue;
-
-        const isOverlap = !(
-          slot.x + slot.w <= other.x ||
-          slot.x >= other.x + other.w ||
-          slot.y + slot.h <= other.y ||
-          slot.y >= other.y + other.h
-        );
-
-        if (isOverlap) {
-          moved = true;
-          const gridWidth = (this.playersGrid && this.playersGrid.clientWidth > 400) ? this.playersGrid.clientWidth : 1200;
-          if (other.x + other.w + gap + slot.w <= gridWidth + 200) {
-            slot.x = other.x + other.w + gap;
-          } else {
-            slot.x = other.x;
-            slot.y = other.y + other.h + gap;
-          }
-        }
-      }
-    }
-    if (moved) {
-      const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
-      if (slotEl && this.layoutMode === 'custom') {
-        slotEl.style.left = `${slot.x}px`;
-        slotEl.style.top = `${slot.y}px`;
-      }
-    }
+    this.tidySnapGrid(true);
   }
 
   isMobilePortraitMode() {
@@ -576,333 +1038,123 @@ class MultiViewManager {
     return isMobile && isPortrait;
   }
 
-  getFocusLayout(count) {
-    if (this.isMobilePortraitMode()) {
-      if (count <= 1) {
-        return {
-          isPortraitFocus: true,
-          cols: 1,
-          rows: 1,
-          colFractions: [1.0],
-          rowFractions: [1.0],
-          slots: [{ col: '1 / -1', row: '1' }]
-        };
-      }
-      const subRows = Math.ceil((count - 1) / 2);
-      const slots = [{ col: '1 / span 2', row: '1' }];
-      for (let i = 1; i < count; i++) {
-        slots.push({
-          col: `${((i - 1) % 2) + 1}`,
-          row: `${2 + Math.floor((i - 1) / 2)}`
-        });
-      }
-      return {
-        isPortraitFocus: true,
-        cols: 2,
-        rows: 1 + subRows,
-        colFractions: [1.0, 1.0],
-        rowFractions: [1.85, ...new Array(subRows).fill(1.0)],
-        slots
-      };
-    }
+  applySlotLayoutStyles() {
+    if (!this.playersGrid) return;
+    const isPortrait = this.isMobilePortraitMode();
+    for (let i = 0; i < this.slotCount; i++) {
+      const slot = this.slots[i];
+      slot.index = i;
+      const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
+      if (!slotEl) continue;
 
-    if (count <= 1) {
-      return {
-        cols: 1,
-        rows: 1,
-        colFractions: [1.0],
-        rowFractions: [1.0],
-        slots: [{ col: '1', row: '1' }]
-      };
-    }
-    if (count === 2) {
-      // [ 메인 (70%) ] [ 서브 1 (30%) ]
-      return {
-        cols: 2,
-        rows: 1,
-        colFractions: [2.5, 1.0],
-        rowFractions: [1.0],
-        slots: [
-          { col: '1', row: '1' },
-          { col: '2', row: '1' }
-        ]
-      };
-    }
-    if (count === 3) {
-      // 2열 2행: 메인 1열 2행 전체(높이 100%), 우측에 서브 2개 위/아래
-      return {
-        cols: 2,
-        rows: 2,
-        colFractions: [2.5, 1.0],
-        rowFractions: [1.0, 1.0],
-        slots: [
-          { col: '1', row: '1 / span 2' },
-          { col: '2', row: '1' },
-          { col: '2', row: '2' }
-        ]
-      };
-    }
-    if (count === 4) {
-      // 2열 3행: 메인 1열 3행 전체(높이 100%), 우측에 서브 3개 위/중/아래
-      return {
-        cols: 2,
-        rows: 3,
-        colFractions: [2.8, 1.0],
-        rowFractions: [1.0, 1.0, 1.0],
-        slots: [
-          { col: '1', row: '1 / span 3' },
-          { col: '2', row: '1' },
-          { col: '2', row: '2' },
-          { col: '2', row: '3' }
-        ]
-      };
-    }
-    if (count === 5) {
-      // 3열 2행: 메인 1열 2행 전체(좌측 50%), 우측 2열 x 2행에 서브 4개 2x2 격자
-      return {
-        cols: 3,
-        rows: 2,
-        colFractions: [2.0, 1.0, 1.0],
-        rowFractions: [1.0, 1.0],
-        slots: [
-          { col: '1', row: '1 / span 2' },
-          { col: '2', row: '1' },
-          { col: '3', row: '1' },
-          { col: '2', row: '2' },
-          { col: '3', row: '2' }
-        ]
-      };
-    }
-    if (count === 6) {
-      // 3열 3행 L-shape: 메인 2x2, 우측에 2개 + 하단에 3개 (총 5개 서브가 9칸을 100% 빈틈없이 채움!)
-      return {
-        cols: 3,
-        rows: 3,
-        colFractions: [1.25, 1.25, 1.0],
-        rowFractions: [1.25, 1.25, 1.0],
-        slots: [
-          { col: '1 / span 2', row: '1 / span 2' },
-          { col: '3', row: '1' },
-          { col: '3', row: '2' },
-          { col: '1', row: '3' },
-          { col: '2', row: '3' },
-          { col: '3', row: '3' }
-        ]
-      };
-    }
-    if (count === 7) {
-      // 4열 3행: 메인 2열 3행 전체(좌측 50%), 우측 2열 x 3행에 서브 6개 꽉 참!
-      const slots = [{ col: '1 / span 2', row: '1 / span 3' }];
-      for (let r = 1; r <= 3; r++) {
-        for (let c = 3; c <= 4; c++) {
-          slots.push({ col: `${c}`, row: `${r}` });
+      slotEl.id = `slot-${i}`;
+      slotEl.classList.add('player-slot');
+      slotEl.classList.toggle('active-stream', Boolean(slot.active));
+      slotEl.style.order = `${i}`;
+      slotEl.style.position = '';
+      slotEl.style.left = '';
+      slotEl.style.top = '';
+      slotEl.style.width = '';
+      slotEl.style.height = '';
+
+      if (isPortrait) {
+        const hasMain = this.slots.some(s => s.isMain);
+        if (hasMain && this.slotCount > 1) {
+          slotEl.style.gridColumn = slot.isMain ? '1 / span 2' : 'auto';
+          slotEl.style.gridRow = 'auto';
+        } else {
+          slotEl.style.gridColumn = '';
+          slotEl.style.gridRow = '';
         }
-      }
-      return {
-        cols: 4,
-        rows: 3,
-        colFractions: [1.5, 1.5, 1.0, 1.0],
-        rowFractions: [1.0, 1.0, 1.0],
-        slots
-      };
-    }
-    if (count <= 9) {
-      // 4열 3행 (총 12칸): 메인 2x2 (4칸), 남은 8칸에 서브 7~8개 완벽 수용
-      const remainingCells = [
-        { c: 3, r: 1 }, { c: 4, r: 1 },
-        { c: 3, r: 2 }, { c: 4, r: 2 },
-        { c: 1, r: 3 }, { c: 2, r: 3 }, { c: 3, r: 3 }, { c: 4, r: 3 }
-      ];
-      const slots = [{ col: '1 / span 2', row: '1 / span 2' }];
-      for (let i = 1; i < count; i++) {
-        const cell = remainingCells[i - 1];
-        slots.push({ col: `${cell.c}`, row: `${cell.r}` });
-      }
-      return {
-        cols: 4,
-        rows: 3,
-        colFractions: [1.35, 1.35, 1.0, 1.0],
-        rowFractions: [1.3, 1.3, 1.0],
-        slots
-      };
-    }
-
-    // count >= 10: 5열 x 4행 (총 20칸): 메인 3x3 (9칸), 남은 11칸에 서브 슬롯들
-    const cols = count <= 12 ? 5 : 6;
-    const rows = 4;
-    const mainCols = 3;
-    const mainRows = 3;
-    const freeCells = [];
-    for (let r = 1; r <= rows; r++) {
-      for (let c = 1; c <= cols; c++) {
-        if (r <= mainRows && c <= mainCols) continue;
-        freeCells.push({ c, r });
-      }
-    }
-    const slots = [{ col: `1 / span ${mainCols}`, row: `1 / span ${mainRows}` }];
-    for (let i = 1; i < count; i++) {
-      if (freeCells[i - 1]) {
-        slots.push({ col: `${freeCells[i - 1].c}`, row: `${freeCells[i - 1].r}` });
       } else {
-        slots.push({ col: 'auto', row: 'auto' });
+        const gx = Math.max(0, Math.min(this.GRID_COLS - this.MIN_GW, slot.gx || 0));
+        const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS - gx, slot.gw || 6));
+        const gy = Math.max(0, slot.gy || 0);
+        const gh = Math.max(this.MIN_GH, slot.gh || 4);
+        slot.gx = gx; slot.gw = gw; slot.gy = gy; slot.gh = gh;
+        slotEl.style.gridColumn = `${gx + 1} / span ${gw}`;
+        slotEl.style.gridRow = `${gy + 1} / span ${gh}`;
       }
+      this.syncSlotVisualStates(i);
     }
-    const colFractions = new Array(cols).fill(1.0);
-    colFractions[0] = 1.3; colFractions[1] = 1.3; colFractions[2] = 1.3;
-    const rowFractions = new Array(rows).fill(1.0);
-    rowFractions[0] = 1.2; rowFractions[1] = 1.2; rowFractions[2] = 1.2;
-    return { cols, rows, colFractions, rowFractions, slots };
   }
 
   updateGridLayout() {
     const count = this.slotCount;
     if (!this.playersGrid) return;
 
-    if (this.layoutMode === 'custom') {
-      this.playersGrid.className = 'players-grid mode-custom';
-      this.playersGrid.style.display = 'block';
+    const isPortrait = this.isMobilePortraitMode();
+    if (isPortrait) {
+      const hasMain = this.slots.some(s => s.isMain);
+      this.playersGrid.className = `players-grid mode-snap-grid mode-mobile-portrait ${hasMain ? 'has-portrait-main' : ''} ${this.editMode ? 'edit-mode-active' : ''}`.trim();
+      this.playersGrid.style.display = 'grid';
       this.playersGrid.style.position = 'relative';
-      this.playersGrid.style.gridTemplateColumns = 'none';
-      this.playersGrid.style.gridTemplateRows = 'none';
       this.playersGrid.style.width = '100%';
-      this.playersGrid.style.height = '100%';
-      this.playersGrid.style.minWidth = '100%';
-      this.playersGrid.style.minHeight = '100%';
-
-      for (let i = 0; i < count; i++) {
-        const slot = this.slots[i];
-        const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
-        if (slotEl) {
-          slotEl.style.gridColumn = '';
-          slotEl.style.gridRow = '';
-        }
-      }
-
-      if (this.slotCountDisplay) {
-        this.slotCountDisplay.textContent = `자유 모드: 슬롯 ${count}개`;
-      }
+      this.playersGrid.style.height = 'auto';
+      this.playersGrid.style.minWidth = '0';
+      this.playersGrid.style.minHeight = '0';
+      this.playersGrid.style.gridTemplateColumns = (hasMain && count > 1) ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)';
+      this.playersGrid.style.gridTemplateRows = 'auto';
+      this.playersGrid.style.gridAutoRows = '';
+      this.playersGrid.style.overflow = 'visible';
+      this.applySlotLayoutStyles();
       return;
     }
 
-    // Auto or Focus Mode (정렬 모드)
+    this.playersGrid.className = `players-grid mode-snap-grid ${this.editMode ? 'edit-mode-active' : ''}`.trim();
     this.playersGrid.style.display = 'grid';
-    this.playersGrid.style.position = '';
-    this.playersGrid.style.minWidth = '100%';
-    this.playersGrid.style.minHeight = '100%';
+    this.playersGrid.style.position = 'relative';
     this.playersGrid.style.width = '100%';
-    this.playersGrid.style.height = '100%';
-    this.playersGrid.style.overflow = 'hidden';
+    this.playersGrid.style.minWidth = '100%';
+    this.playersGrid.style.gridTemplateColumns = `repeat(${this.GRID_COLS}, minmax(0, 1fr))`;
 
-    // 1. Focus Mode (메인 1대형): N개의 슬롯이 하나도 잘리지 않고 모두 한 화면에 표시되도록 정밀 배치
-    if (this.layoutMode === 'focus') {
-      const focusData = this.getFocusLayout(count);
+    const maxBottomRow = Math.max(
+      this.GRID_BASE_ROWS,
+      ...this.slots.slice(0, count).map(s => (s.gy || 0) + (s.gh || this.MIN_GH))
+    );
 
-      if (focusData.isPortraitFocus) {
-        this.playersGrid.className = 'players-grid dynamic-grid mode-focus mode-focus-portrait';
-        this.playersGrid.style.height = 'auto';
-        this.playersGrid.style.minHeight = '0';
-        this.playersGrid.style.overflow = 'visible';
-        this.playersGrid.style.gridTemplateColumns = focusData.cols === 1 ? 'minmax(0, 1fr)' : 'repeat(2, minmax(0, 1fr))';
-        this.playersGrid.style.gridTemplateRows = 'auto';
-      } else {
-        this.playersGrid.className = 'players-grid dynamic-grid mode-focus';
-        this.playersGrid.style.gridTemplateColumns = focusData.colFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
-        this.playersGrid.style.gridTemplateRows = focusData.rowFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
-      }
-
-      // 슬롯별 위치 명시적 매핑 (작은 슬롯 잘림 문제 원천 차단)
-      for (let i = 0; i < count; i++) {
-        const slot = this.slots[i];
-        const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
-        if (slotEl && focusData.slots[i]) {
-          slotEl.style.gridColumn = focusData.slots[i].col;
-          slotEl.style.gridRow = focusData.slots[i].row;
-        }
-      }
-
-      if (this.slotCountDisplay) {
-        this.slotCountDisplay.textContent = count <= 1 ? `메인 1대형: 슬롯 1개` : `메인 1대형: 슬롯 ${count}개 (메인 1 + 보조 ${count - 1}개)`;
-      }
-      return;
-    }
-
-    // 2. Auto mode (Equal / Grid)
-    let cols = 1;
-    if (count === 1) cols = 1;
-    else if (count === 2) cols = 2;
-    else if (count <= 4) cols = 2;
-    else if (count <= 6) cols = 3;
-    else if (count <= 9) cols = 3;
-    else if (count <= 12) cols = 4;
-    else cols = Math.ceil(Math.sqrt(count));
-
-    const rows = Math.max(1, Math.ceil(count / cols));
-    this.playersGrid.className = 'players-grid dynamic-grid mode-auto';
-
-    // Reset any explicit gridColumn / gridRow used by focus mode
-    for (let i = 0; i < count; i++) {
-      const slot = this.slots[i];
-      const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
-      if (slotEl) {
-        slotEl.style.gridColumn = '';
-        slotEl.style.gridRow = '';
-      }
-    }
-
-    // Apply proportional column and row fractions (Requirement 1: 슬롯이 붙어있으면서 크기조절 & 한 화면 내 100% 수용)
-    if (this.gridColFractions && this.gridColFractions.length === cols) {
-      this.playersGrid.style.gridTemplateColumns = this.gridColFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
+    if (maxBottomRow <= this.GRID_BASE_ROWS) {
+      this.playersGrid.style.height = '100%';
+      this.playersGrid.style.minHeight = '100%';
+      this.playersGrid.style.gridTemplateRows = `repeat(${this.GRID_BASE_ROWS}, minmax(0, 1fr))`;
+      this.playersGrid.style.gridAutoRows = '';
+      this.playersGrid.style.overflow = 'hidden';
     } else {
-      this.gridColFractions = new Array(cols).fill(1.0);
-      this.playersGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      const ws = this.playersGrid.parentElement;
+      const wsH = ws && ws.clientHeight > 200 ? (ws.clientHeight - 20) : 700;
+      const cellH = Math.max(38, Math.floor((wsH - 8 * (this.GRID_BASE_ROWS - 1)) / this.GRID_BASE_ROWS));
+      this.playersGrid.style.height = 'auto';
+      this.playersGrid.style.minHeight = '100%';
+      this.playersGrid.style.gridTemplateRows = 'none';
+      this.playersGrid.style.gridAutoRows = `${cellH}px`;
+      this.playersGrid.style.overflow = 'visible';
     }
 
-    if (this.gridRowFractions && this.gridRowFractions.length === rows) {
-      this.playersGrid.style.gridTemplateRows = this.gridRowFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
-    } else {
-      this.gridRowFractions = new Array(rows).fill(1.0);
-      this.playersGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
-    }
-
-    if (this.slotCountDisplay) {
-      this.slotCountDisplay.textContent = count === 1 ? `정렬 모드: 슬롯 1개` : `정렬 모드: 슬롯 ${count}개 (${cols}x${rows})`;
-    }
+    this.applySlotLayoutStyles();
   }
 
   addNewSlot(showToast = false) {
     const newIdx = this.slots.length;
     const newSlot = this.createEmptySlotState(newIdx);
-
-    if (this.layoutMode === 'custom') {
-      let maxX = 14;
-      let maxY = 14;
-      if (this.slots.length > 0) {
-        const last = this.slots[this.slots.length - 1];
-        const w = last.w || 380;
-        const h = last.h || 240;
-        const x = last.x !== null ? last.x : 14;
-        const y = last.y !== null ? last.y : 14;
-        const gridWidth = this.playersGrid ? this.playersGrid.clientWidth : 1200;
-        if (x + w * 2 + 20 < gridWidth) {
-          maxX = x + w + 12;
-          maxY = y;
-        } else {
-          maxX = 14;
-          maxY = y + h + 12;
-        }
-      }
-      newSlot.w = 380;
-      newSlot.h = 240;
-      newSlot.x = maxX;
-      newSlot.y = maxY;
-    }
-
     this.slots.push(newSlot);
     this.slotCount = this.slots.length;
 
+    if (this.activePreset !== 'custom') {
+      this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
+    } else {
+      newSlot.gw = 8;
+      newSlot.gh = 4;
+      newSlot.gx = 0;
+      newSlot.gy = Math.max(0, ...this.slots.slice(0, -1).map(s => (s.gy || 0) + (s.gh || 4)));
+      this.tidySnapGrid(false);
+    }
+
+    this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
+    this.updateAudioMixerBadge();
+    this.saveMultiviewState();
   }
 
   removeLastEmptySlot() {
@@ -911,7 +1163,6 @@ class MultiViewManager {
       return;
     }
 
-    // Find the last inactive slot
     let emptyIdx = -1;
     for (let i = this.slots.length - 1; i >= 0; i--) {
       if (!this.slots[i].active) {
@@ -921,14 +1172,7 @@ class MultiViewManager {
     }
 
     if (emptyIdx !== -1) {
-      const removed = this.slots.splice(emptyIdx, 1)[0];
-      this.destroySlotStream(removed);
-      this.slots.forEach((s, idx) => { s.index = idx; });
-      this.slotCount = this.slots.length;
-
-      this.updateGridLayout();
-      this.renderSlots();
-      this.updateBadge();
+      this.removeSpecificSlot(emptyIdx);
     } else {
       if (window.app) window.app.showToast('비어있는 슬롯이 없습니다. 슬롯 우측 상단 닫기 버튼을 눌러 방송을 닫으면 슬롯이 제거됩니다.', 'info');
     }
@@ -945,9 +1189,18 @@ class MultiViewManager {
     this.slots.forEach((s, idx) => { s.index = idx; });
     this.slotCount = this.slots.length;
 
+    if (this.activePreset !== 'custom') {
+      const mainCnt = this.slots.filter(s => s.isMain).length;
+      if (mainCnt === 0 && this.activePreset !== 'equal') this.activePreset = 'equal';
+      this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
+    }
+
+    this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
+    this.updateAudioMixerBadge();
+    this.saveMultiviewState();
   }
 
   clearAllSlots(skipConfirm = false) {
@@ -963,12 +1216,19 @@ class MultiViewManager {
         s.slotEl = null;
       }
     });
+    this._soloState = { active: false, slotIndex: null, prevMuted: null };
+    this.lastFocusedMainIndex = null;
     this.slots = [this.createEmptySlotState(0)];
     this.slotCount = 1;
+    this.activePreset = 'equal';
+    this.computePresetLayout('equal', { preserveMainFlags: false });
 
+    this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
+    this.updateAudioMixerBadge();
+    this.saveMultiviewState();
   }
 
   createEmptySlotState(index) {
@@ -994,6 +1254,7 @@ class MultiViewManager {
       videoEl: null,
       muted: true,
       volume: 1.0,
+      _hasSavedAudio: false,
       active: false,
       hasError: false,
       errorMessage: null,
@@ -1011,7 +1272,11 @@ class MultiViewManager {
       screenChunks: [],
       screenRecSecs: 0,
       screenRecTimer: null,
-      spanMode: '1x1',    // '1x1' | '2x1' | '2x2'
+      gx: 0,
+      gy: 0,
+      gw: this.GRID_COLS || 24,
+      gh: this.GRID_BASE_ROWS || 12,
+      isMain: false,
       chatOpen: false,
       chatWidth: 250,
       chatFontSize: 12,
@@ -1025,11 +1290,7 @@ class MultiViewManager {
       vodChatFetchedUpToMs: 0,
       vodChatLastSyncMs: 0,
       vodChatFetching: false,
-      vodChatTimer: null,
-      x: null,
-      y: null,
-      w: null,
-      h: null
+      vodChatTimer: null
     };
   }
 
@@ -1052,6 +1313,7 @@ class MultiViewManager {
       let slotEl = slot.slotEl;
       if (!slotEl || !this.playersGrid.contains(slotEl)) {
         slotEl = document.createElement('div');
+        slotEl.className = 'player-slot';
         slotEl.draggable = false;
         slotEl.innerHTML = `
           <div class="slot-empty-wrapper" style="display: none; flex: 1; width: 100%; height: 100%;"></div>
@@ -1065,7 +1327,7 @@ class MultiViewManager {
           <div class="slot-related-wrapper" style="display: contents;"></div>
         `;
 
-        // 8-Direction Invisible Resize Handles (Hit-areas on all borders and corners, no visible marks)
+        // 8-Direction Snap Grid Resize Handles + Bottom-Right Edit Icon
         const resizeDirections = [
           { dir: 'n', cls: 'rh-top' },
           { dir: 's', cls: 'rh-bottom' },
@@ -1080,30 +1342,74 @@ class MultiViewManager {
           const handle = document.createElement('div');
           handle.className = `resize-handle ${r.cls}`;
           handle.dataset.dir = r.dir;
+          if (r.dir === 'se') {
+            handle.innerHTML = `<span class="slot-edit-resize-icon" title="드래그하여 격자 크기 조절 (Shift: 16:9 비율)">${ICONS.resizeDiag}</span>`;
+          }
           slotEl.appendChild(handle);
           this.initMultiDirectionResize(handle, slot, r.dir);
         });
 
-        // Slot double-click for fullscreen toggle (Requirement 3)
-        const videoArea = slotEl.querySelector('.slot-video-area');
-        if (videoArea) {
-          videoArea.addEventListener('dblclick', (e) => {
-            if (e.target.closest('button, input, select, a, .slot-overlay-top-right, .slot-ctrls-left, .slot-ctrls-right, .slot-yt-endscreen, .slot-ctrl-btn, .slot-chat-column, .resize-handle')) {
-              return;
-            }
-            this.toggleFullscreen(slot.index);
-          });
-        }
-        slotEl.addEventListener('dblclick', (e) => {
-          if (document.fullscreenElement === slotEl) {
-            if (e.target.closest('button, input, select, a, .slot-overlay-top-right, .slot-ctrls-left, .slot-ctrls-right, .slot-yt-endscreen, .slot-ctrl-btn, .slot-chat-column, .resize-handle')) {
-              return;
-            }
-            this.toggleFullscreen(slot.index);
+        // Track last focused main + Alt+Click quick swap with main
+        slotEl.addEventListener('mousedown', (e) => {
+          const liveIdx = this.slots.indexOf(slot);
+          if (liveIdx === -1) return;
+          if (slot.isMain) {
+            this.lastFocusedMainIndex = liveIdx;
+          }
+          if (e.altKey && e.button === 0 && !slot.isMain && !e.target.closest('button, input, select, a, .slot-chat-column, .resize-handle')) {
+            e.preventDefault();
+            e.stopPropagation();
+            this.quickSwapWithMain(liveIdx);
           }
         });
 
-        // Pointer-based live dragging & center swap / edge dock / freeform move
+        const videoArea = slotEl.querySelector('.slot-video-area');
+        if (videoArea) {
+          videoArea.addEventListener('dblclick', (e) => {
+            if (e.target.closest('button, input, select, a, .slot-overlay-top-right, .slot-ctrls-left, .slot-ctrls-right, .slot-yt-endscreen, .slot-ctrl-btn, .slot-audio-pill-group, .slot-chat-column, .resize-handle')) {
+              return;
+            }
+            const liveIdx = this.slots.indexOf(slot);
+            if (liveIdx === -1) return;
+            if (!document.fullscreenElement && !slot.isMain && this.getTargetMainIndex(liveIdx) !== -1) {
+              this.quickSwapWithMain(liveIdx);
+            } else {
+              this.toggleFullscreen(liveIdx);
+            }
+          });
+
+          // Wheel volume control (±5%) + OSD
+          videoArea.addEventListener('wheel', (e) => {
+            if (!slot.active) return;
+            if (e.target.closest('.slot-chat-column, .slot-playlist-column, .slot-related-column, select, input')) return;
+            const onAudioPill = Boolean(e.target.closest('.slot-audio-pill-group'));
+            const ws = this.playersGrid ? this.playersGrid.parentElement : null;
+            const wsScrollable = ws && (ws.scrollHeight > ws.clientHeight + 4);
+            if (!onAudioPill && !e.altKey && wsScrollable) {
+              return;
+            }
+            if (Math.abs(e.deltaY) < 4) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const liveIdx = this.slots.indexOf(slot);
+            if (liveIdx === -1) return;
+            const step = e.deltaY < 0 ? 0.05 : -0.05;
+            const baseVol = slot.muted ? 0 : (typeof slot.volume === 'number' ? slot.volume : 1.0);
+            const nextVol = Math.max(0, Math.min(1, Math.round((baseVol + step) * 20) / 20));
+            this.setVolume(liveIdx, nextVol, { showOsd: true });
+          }, { passive: false });
+        }
+
+        slotEl.addEventListener('dblclick', (e) => {
+          if (document.fullscreenElement === slotEl) {
+            if (e.target.closest('button, input, select, a, .slot-overlay-top-right, .slot-ctrls-left, .slot-ctrls-right, .slot-yt-endscreen, .slot-ctrl-btn, .slot-audio-pill-group, .slot-chat-column, .resize-handle')) {
+              return;
+            }
+            const liveIdx = this.slots.indexOf(slot);
+            if (liveIdx !== -1) this.toggleFullscreen(liveIdx);
+          }
+        });
+
         this.setupSlotPointerDrag(slotEl, slot);
         this.setupSlotTouchGestures(slotEl, slot);
 
@@ -1111,49 +1417,9 @@ class MultiViewManager {
         slot.slotEl = slotEl;
       }
 
-      const spanClass = slot.spanMode && slot.spanMode !== '1x1' ? `slot-span-${slot.spanMode}` : '';
-      const pipClass = (this.pipActiveSlot === slot && slot.type === 'youtube') ? 'pip-hosted-slot' : '';
-      const editClass = (this.layoutMode === 'custom' && this.touchEditingSlotIndex === i) ? 'touch-slot-edit-mode' : '';
-      slotEl.className = `player-slot ${slot.active ? 'active-stream' : ''} ${spanClass} ${pipClass} ${editClass}`.trim();
       slotEl.id = `slot-${i}`;
-      slotEl.style.order = `${i}`;
-
-      // Apply custom position and size if in freeform custom mode
-      if (this.layoutMode === 'custom') {
-        slotEl.style.position = 'absolute';
-        if (slot.x !== null && slot.y !== null && slot.w !== null && slot.h !== null) {
-          slotEl.style.left = `${slot.x}px`;
-          slotEl.style.top = `${slot.y}px`;
-          slotEl.style.width = `${slot.w}px`;
-          slotEl.style.height = `${slot.h}px`;
-        } else {
-          const defW = 380;
-          const defH = 240;
-          const defX = 14 + (i % 3) * (defW + 12);
-          const defY = 14 + Math.floor(i / 3) * (defH + 12);
-          slot.w = defW; slot.h = defH; slot.x = defX; slot.y = defY;
-          slotEl.style.left = `${defX}px`;
-          slotEl.style.top = `${defY}px`;
-          slotEl.style.width = `${defW}px`;
-          slotEl.style.height = `${defH}px`;
-        }
-      } else {
-        slotEl.style.position = '';
-        slotEl.style.left = '';
-        slotEl.style.top = '';
-        slotEl.style.width = '';
-        slotEl.style.height = '';
-        if (this.layoutMode === 'focus') {
-          const focusData = this.getFocusLayout(this.slotCount);
-          if (focusData.slots[i]) {
-            slotEl.style.gridColumn = focusData.slots[i].col;
-            slotEl.style.gridRow = focusData.slots[i].row;
-          }
-        } else {
-          slotEl.style.gridColumn = '';
-          slotEl.style.gridRow = '';
-        }
-      }
+      slotEl.classList.add('player-slot');
+      slotEl.classList.toggle('active-stream', Boolean(slot.active));
 
       const emptyWrapper = slotEl.querySelector('.slot-empty-wrapper');
       const videoArea = slotEl.querySelector('.slot-video-area');
@@ -1263,9 +1529,25 @@ class MultiViewManager {
           }
         }
       }
+      this.syncSlotVisualStates(i);
     }
 
+    this.applySlotLayoutStyles();
     this.updatePiPSlotOptions();
+    this.updateAudioMixerBadge();
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(false);
+    }
+  }
+
+  scheduleSaveMultiviewState(delayMs = 250) {
+    if (this._saveStateTimer) {
+      clearTimeout(this._saveStateTimer);
+    }
+    this._saveStateTimer = setTimeout(() => {
+      this._saveStateTimer = null;
+      this.saveMultiviewState();
+    }, delayMs);
   }
 
   showMagneticGuideX(x) {
@@ -1316,6 +1598,7 @@ class MultiViewManager {
 
   initMultiDirectionResize(handleEl, slotOrIndex, dir) {
     const startResizeSession = (startClientX, startClientY, isTouch) => {
+      if (!this.editMode) return;
       document.body.classList.add('is-slot-resizing');
 
       const slot = typeof slotOrIndex === 'object' ? slotOrIndex : this.slots[slotOrIndex];
@@ -1324,11 +1607,11 @@ class MultiViewManager {
         return;
       }
       const slotIndex = this.slots.indexOf(slot);
-      if (slotIndex === -1) {
+      if (slotIndex === -1 || !this.playersGrid) {
         document.body.classList.remove('is-slot-resizing');
         return;
       }
-      let slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+      const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
       if (!slotEl) {
         document.body.classList.remove('is-slot-resizing');
         return;
@@ -1339,417 +1622,91 @@ class MultiViewManager {
       const cancelEvt = isTouch ? 'touchcancel' : null;
       const getPt = (ev) => isTouch ? ((ev.touches && ev.touches[0]) || (ev.changedTouches && ev.changedTouches[0])) : ev;
 
-      // Requirement 1: In Auto/Grid (정렬 모드), resize adjacent columns and rows proportionally while strictly keeping slots attached together and inside one screen
-      if (!isTouch && this.layoutMode === 'auto') {
-        const count = this.slotCount;
-        let cols = 1;
-        if (count === 1) cols = 1;
-        else if (count === 2) cols = 2;
-        else if (count <= 4) cols = 2;
-        else if (count <= 6) cols = 3;
-        else if (count <= 9) cols = 3;
-        else if (count <= 12) cols = 4;
-        else cols = Math.ceil(Math.sqrt(count));
-        const rows = Math.max(1, Math.ceil(count / cols));
-
-        if (!this.gridColFractions || this.gridColFractions.length !== cols) {
-          this.gridColFractions = new Array(cols).fill(1.0);
-        }
-        if (!this.gridRowFractions || this.gridRowFractions.length !== rows) {
-          this.gridRowFractions = new Array(rows).fill(1.0);
-        }
-
-        const startX = startClientX;
-        const startY = startClientY;
-        const initColFr = [...this.gridColFractions];
-        const initRowFr = [...this.gridRowFractions];
-        const gridW = this.playersGrid.clientWidth || 1000;
-        const gridH = this.playersGrid.clientHeight || 600;
-
-        const colIdx = slotIndex % cols;
-        const rowIdx = Math.floor(slotIndex / cols);
-
-        const onGridMouseMove = (ev) => {
-          ev.preventDefault();
-          const dx = ev.clientX - startX;
-          const dy = ev.clientY - startY;
-
-          // Horizontal column resizing between adjacent columns
-          if (dir.includes('e') && colIdx < cols - 1) {
-            const sumFr = initColFr[colIdx] + initColFr[colIdx + 1];
-            const dFr = (dx / (gridW / cols)) * 0.85;
-            let c1 = Math.max(0.18, initColFr[colIdx] + dFr);
-            let c2 = Math.max(0.18, sumFr - c1);
-            c1 = sumFr - c2;
-            this.gridColFractions[colIdx] = c1;
-            this.gridColFractions[colIdx + 1] = c2;
-          } else if (dir.includes('w') && colIdx > 0) {
-            const sumFr = initColFr[colIdx - 1] + initColFr[colIdx];
-            const dFr = (dx / (gridW / cols)) * 0.85;
-            let c2 = Math.max(0.18, initColFr[colIdx] - dFr);
-            let c1 = Math.max(0.18, sumFr - c2);
-            c2 = sumFr - c1;
-            this.gridColFractions[colIdx - 1] = c1;
-            this.gridColFractions[colIdx] = c2;
-          }
-
-          // Vertical row resizing between adjacent rows
-          if (dir.includes('s') && rowIdx < rows - 1) {
-            const sumFr = initRowFr[rowIdx] + initRowFr[rowIdx + 1];
-            const dFr = (dy / (gridH / rows)) * 0.85;
-            let r1 = Math.max(0.18, initRowFr[rowIdx] + dFr);
-            let r2 = Math.max(0.18, sumFr - r1);
-            r1 = sumFr - r2;
-            this.gridRowFractions[rowIdx] = r1;
-            this.gridRowFractions[rowIdx + 1] = r2;
-          } else if (dir.includes('n') && rowIdx > 0) {
-            const sumFr = initRowFr[rowIdx - 1] + initRowFr[rowIdx];
-            const dFr = (dy / (gridH / rows)) * 0.85;
-            let r2 = Math.max(0.18, initRowFr[rowIdx] - dFr);
-            let r1 = Math.max(0.18, sumFr - r2);
-            r2 = sumFr - r1;
-            this.gridRowFractions[rowIdx - 1] = r1;
-            this.gridRowFractions[rowIdx] = r2;
-          }
-
-          this.playersGrid.style.gridTemplateColumns = this.gridColFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
-          this.playersGrid.style.gridTemplateRows = this.gridRowFractions.map(f => `${f.toFixed(3)}fr`).join(' ');
-        };
-
-        const onGridMouseUp = () => {
-          document.removeEventListener('mousemove', onGridMouseMove);
-          document.removeEventListener('mouseup', onGridMouseUp);
-          document.body.classList.remove('is-slot-resizing');
-        };
-
-        document.addEventListener('mousemove', onGridMouseMove);
-        document.addEventListener('mouseup', onGridMouseUp);
-        return;
-      }
-
-      if (this.layoutMode !== 'custom') {
-        this.setLayoutMode('custom');
-        slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
-        if (!slotEl) {
-          document.body.classList.remove('is-slot-resizing');
-          return;
-        }
-      }
-
       const gridRect = this.playersGrid.getBoundingClientRect();
-      // Sync all slots' coordinates from live DOM before detecting linked edges
-      for (let k = 0; k < this.slotCount; k++) {
-        const s = this.slots[k];
-        const el = s.slotEl || document.getElementById(`slot-${k}`);
-        if (el) {
-          const r = el.getBoundingClientRect();
-          if (s.w === null || !s.w) s.w = Math.round(r.width);
-          if (s.h === null || !s.h) s.h = Math.round(r.height);
-          if (s.x === null) s.x = Math.max(14, Math.round(r.left - gridRect.left + this.playersGrid.scrollLeft));
-          if (s.y === null) s.y = Math.max(14, Math.round(r.top - gridRect.top + this.playersGrid.scrollTop));
-        }
-      }
+      const ws = this.playersGrid.parentElement;
+      const gridW = Math.max(300, gridRect.width || this.playersGrid.clientWidth || 1200);
+      const refGridH = Math.max(240, (ws && ws.clientHeight > 200 ? ws.clientHeight - 20 : gridRect.height) || 680);
+      const colW = (gridW + 8) / this.GRID_COLS;
+      const rowH = (refGridH + 8) / this.GRID_BASE_ROWS;
+      const cellPxH = Math.max(38, Math.floor(rowH - 8));
 
-      const startX = startClientX;
-      const startY = startClientY;
-      const initialW = slot.w || slotEl.offsetWidth || 380;
-      const initialH = slot.h || slotEl.offsetHeight || 240;
-      const initialX = slot.x !== null ? slot.x : Math.max(14, Math.round(slotEl.getBoundingClientRect().left - gridRect.left + this.playersGrid.scrollLeft));
-      const initialY = slot.y !== null ? slot.y : Math.max(14, Math.round(slotEl.getBoundingClientRect().top - gridRect.top + this.playersGrid.scrollTop));
+      const initGx = typeof slot.gx === 'number' ? slot.gx : 0;
+      const initGy = typeof slot.gy === 'number' ? slot.gy : 0;
+      const initGw = typeof slot.gw === 'number' ? slot.gw : 6;
+      const initGh = typeof slot.gh === 'number' ? slot.gh : 4;
 
-      const minW = isTouch ? 150 : 240;
-      const minH = isTouch ? 95 : 150;
-      const snapDist = 14;
-      const tolerance = 36;
-      const minGapTol = -32;
-
-      // Detect linked adjacent slots sharing the dragged edge
-      const linkedSlotsE = [];
-      const linkedSlotsW = [];
-      const linkedSlotsS = [];
-      const linkedSlotsN = [];
-
-      if (dir.includes('e')) {
-        const slotRight = initialX + initialW;
-        for (let k = 0; k < this.slotCount; k++) {
-          if (k === slotIndex) continue;
-          const other = this.slots[k];
-          if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-          const gapX = other.x - slotRight;
-          if (gapX >= minGapTol && gapX <= tolerance) {
-            const vOverlap = Math.min(initialY + initialH, other.y + other.h) - Math.max(initialY, other.y);
-            if (vOverlap > 20) {
-              linkedSlotsE.push({ slot: other, el: document.getElementById(`slot-${k}`), initX: other.x, initW: other.w });
-            }
-          }
-        }
-      }
-
-      if (dir.includes('w')) {
-        const slotLeft = initialX;
-        for (let k = 0; k < this.slotCount; k++) {
-          if (k === slotIndex) continue;
-          const other = this.slots[k];
-          if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-          const gapX = slotLeft - (other.x + other.w);
-          if (gapX >= minGapTol && gapX <= tolerance) {
-            const vOverlap = Math.min(initialY + initialH, other.y + other.h) - Math.max(initialY, other.y);
-            if (vOverlap > 20) {
-              linkedSlotsW.push({ slot: other, el: document.getElementById(`slot-${k}`), initX: other.x, initW: other.w });
-            }
-          }
-        }
-      }
-
-      if (dir.includes('s')) {
-        const slotBottom = initialY + initialH;
-        for (let k = 0; k < this.slotCount; k++) {
-          if (k === slotIndex) continue;
-          const other = this.slots[k];
-          if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-          const gapY = other.y - slotBottom;
-          if (gapY >= minGapTol && gapY <= tolerance) {
-            const hOverlap = Math.min(initialX + initialW, other.x + other.w) - Math.max(initialX, other.x);
-            if (hOverlap > 20) {
-              linkedSlotsS.push({ slot: other, el: document.getElementById(`slot-${k}`), initY: other.y, initH: other.h });
-            }
-          }
-        }
-      }
-
-      if (dir.includes('n')) {
-        const slotTop = initialY;
-        for (let k = 0; k < this.slotCount; k++) {
-          if (k === slotIndex) continue;
-          const other = this.slots[k];
-          if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-          const gapY = slotTop - (other.y + other.h);
-          if (gapY >= minGapTol && gapY <= tolerance) {
-            const hOverlap = Math.min(initialX + initialW, other.x + other.w) - Math.max(initialX, other.x);
-            if (hOverlap > 20) {
-              linkedSlotsN.push({ slot: other, el: document.getElementById(`slot-${k}`), initY: other.y, initH: other.h });
-            }
-          }
-        }
-      }
-
-      const hasLinkedSlots = (linkedSlotsE.length + linkedSlotsW.length + linkedSlotsS.length + linkedSlotsN.length) > 0;
-
-      // Ghost preview badge
       let ghostBadge = slotEl.querySelector('.slot-resize-ghost-badge');
       if (!ghostBadge) {
         ghostBadge = document.createElement('div');
         ghostBadge.className = 'slot-resize-ghost-badge';
         slotEl.appendChild(ghostBadge);
       }
-      ghostBadge.innerHTML = `<span class="ghost-text">${Math.round(initialW)} × ${Math.round(initialH)}px</span>`;
+      ghostBadge.innerHTML = `<span class="ghost-text">${initGw} × ${initGh} 칸</span>`;
       ghostBadge.style.display = 'flex';
 
       const onPointerMove = (ev) => {
         const pt = getPt(ev);
         if (!pt) return;
         if (ev.cancelable) ev.preventDefault();
-        const dx = pt.clientX - startX;
-        const dy = pt.clientY - startY;
+        const dx = pt.clientX - startClientX;
+        const dy = pt.clientY - startClientY;
+        const dCols = Math.round(dx / colW);
+        const dRows = Math.round(dy / rowH);
 
-        let newW = initialW;
-        let newH = initialH;
-        let newX = initialX;
-        let newY = initialY;
+        let newGx = initGx;
+        let newGy = initGy;
+        let newGw = initGw;
+        let newGh = initGh;
 
-        this.clearMagneticGuides();
-
-        // 1. Horizontal axis resizing
         if (dir.includes('e')) {
-          if (linkedSlotsE.length > 0) {
-            const minAllowed = minW - initialW;
-            const maxAllowed = Math.min(...linkedSlotsE.map(item => (item.initX + item.initW) - (initialX + initialW + 12) - minW));
-            const delta = Math.max(minAllowed, Math.min(maxAllowed, dx));
-            newW = Math.round(initialW + delta);
-            const newRight = initialX + newW;
-            linkedSlotsE.forEach(item => {
-              const rightEdge = item.initX + item.initW;
-              item.slot.x = Math.round(newRight + 12);
-              item.slot.w = Math.max(minW, Math.round(rightEdge - item.slot.x));
-              if (item.el) {
-                item.el.style.left = `${item.slot.x}px`;
-                item.el.style.width = `${item.slot.w}px`;
-              }
-            });
-          } else {
-            newW = Math.max(minW, Math.round(initialW + dx));
-            const candRight = initialX + newW;
-            for (let k = 0; k < this.slotCount; k++) {
-              if (k === slotIndex) continue;
-              const other = this.slots[k];
-              if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-              const vOverlap = Math.min(initialY + initialH, other.y + other.h) - Math.max(initialY, other.y);
-              if (vOverlap > 10 && other.x >= initialX + initialW - 8) {
-                newW = Math.min(newW, Math.max(minW, other.x - initialX - 12));
-              } else if (Math.abs(candRight - other.x) < snapDist) {
-                newW = other.x - initialX;
-                this.showMagneticGuideX(other.x);
-              } else if (Math.abs(candRight - (other.x + other.w)) < snapDist) {
-                newW = (other.x + other.w) - initialX;
-                this.showMagneticGuideX(other.x + other.w);
-              } else if (Math.abs(newW - other.w) < snapDist) {
-                newW = other.w;
-              }
-            }
-          }
+          newGw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS - initGx, initGw + dCols));
         } else if (dir.includes('w')) {
-          if (linkedSlotsW.length > 0) {
-            const maxAllowed = initialW - minW;
-            const minAllowed = Math.max(...linkedSlotsW.map(item => (item.initX + minW + 12) - initialX));
-            const delta = Math.max(minAllowed, Math.min(maxAllowed, dx));
-            newX = Math.round(initialX + delta);
-            newW = Math.round(initialW - delta);
-            linkedSlotsW.forEach(item => {
-              item.slot.w = Math.max(minW, Math.round(newX - 12 - item.initX));
-              if (item.el) {
-                item.el.style.width = `${item.slot.w}px`;
-              }
-            });
-          } else {
-            let candLeft = Math.round(initialX + dx);
-            candLeft = Math.max(14, candLeft);
-            for (let k = 0; k < this.slotCount; k++) {
-              if (k === slotIndex) continue;
-              const other = this.slots[k];
-              if (other.x === null || other.w === null || other.y === null || other.h === null) continue;
-              const vOverlap = Math.min(initialY + initialH, other.y + other.h) - Math.max(initialY, other.y);
-              if (vOverlap > 10 && (other.x + other.w) <= initialX + 8) {
-                candLeft = Math.max(candLeft, other.x + other.w + 12);
-              } else if (Math.abs(candLeft - other.x) < snapDist) {
-                candLeft = other.x;
-                this.showMagneticGuideX(other.x);
-              } else if (Math.abs(candLeft - (other.x + other.w)) < snapDist) {
-                candLeft = other.x + other.w;
-                this.showMagneticGuideX(other.x + other.w);
-              }
-            }
-            if (Math.abs(candLeft - 14) < snapDist) {
-              candLeft = 14;
-              this.showMagneticGuideX(14);
-            }
-            const calcW = (initialX + initialW) - candLeft;
-            if (calcW >= minW) {
-              newX = candLeft;
-              newW = calcW;
-            } else {
-              newW = minW;
-              newX = (initialX + initialW) - minW;
-            }
-          }
+          const candX = Math.max(0, Math.min(initGx + initGw - this.MIN_GW, initGx + dCols));
+          newGw = (initGx + initGw) - candX;
+          newGx = candX;
         }
 
-        // 2. Vertical axis resizing
         if (dir.includes('s')) {
-          if (linkedSlotsS.length > 0) {
-            const minAllowed = minH - initialH;
-            const maxAllowed = Math.min(...linkedSlotsS.map(item => (item.initY + item.initH) - (initialY + initialH + 12) - minH));
-            const delta = Math.max(minAllowed, Math.min(maxAllowed, dy));
-            newH = Math.round(initialH + delta);
-            const newBottom = initialY + newH;
-            linkedSlotsS.forEach(item => {
-              const bottomEdge = item.initY + item.initH;
-              item.slot.y = Math.round(newBottom + 12);
-              item.slot.h = Math.max(minH, Math.round(bottomEdge - item.slot.y));
-              if (item.el) {
-                item.el.style.top = `${item.slot.y}px`;
-                item.el.style.height = `${item.slot.h}px`;
-              }
-            });
-          } else {
-            newH = Math.max(minH, Math.round(initialH + dy));
-            const candBottom = initialY + newH;
-            for (let k = 0; k < this.slotCount; k++) {
-              if (k === slotIndex) continue;
-              const other = this.slots[k];
-              if (other.y === null || other.h === null || other.x === null || other.w === null) continue;
-              const hOverlap = Math.min(newX + newW, other.x + other.w) - Math.max(newX, other.x);
-              if (hOverlap > 10 && other.y >= initialY + initialH - 8) {
-                newH = Math.min(newH, Math.max(minH, other.y - initialY - 12));
-              } else if (Math.abs(candBottom - other.y) < snapDist) {
-                newH = other.y - initialY;
-                this.showMagneticGuideY(other.y);
-              } else if (Math.abs(candBottom - (other.y + other.h)) < snapDist) {
-                newH = (other.y + other.h) - initialY;
-                this.showMagneticGuideY(other.y + other.h);
-              } else if (Math.abs(newH - other.h) < snapDist) {
-                newH = other.h;
-              }
-            }
-          }
+          newGh = Math.max(this.MIN_GH, Math.min(36, initGh + dRows));
         } else if (dir.includes('n')) {
-          if (linkedSlotsN.length > 0) {
-            const maxAllowed = initialH - minH;
-            const minAllowed = Math.max(...linkedSlotsN.map(item => (item.initY + minH + 12) - initialY));
-            const delta = Math.max(minAllowed, Math.min(maxAllowed, dy));
-            newY = Math.round(initialY + delta);
-            newH = Math.round(initialH - delta);
-            linkedSlotsN.forEach(item => {
-              item.slot.h = Math.max(minH, Math.round(newY - 12 - item.initY));
-              if (item.el) {
-                item.el.style.height = `${item.slot.h}px`;
-              }
-            });
+          const candY = Math.max(0, Math.min(initGy + initGh - this.MIN_GH, initGy + dRows));
+          newGh = (initGy + initGh) - candY;
+          newGy = candY;
+        }
+
+        // Shift key locks ~16:9 aspect ratio in grid units
+        const keep169 = Boolean(ev.shiftKey);
+        if (keep169) {
+          const targetPxH = (newGw * colW) * (9 / 16);
+          const snappedGh = Math.max(this.MIN_GH, Math.min(24, Math.round(targetPxH / rowH)));
+          if (dir.includes('n')) {
+            const bottom = initGy + initGh;
+            const candY = Math.max(0, bottom - snappedGh);
+            newGy = candY;
+            newGh = Math.max(this.MIN_GH, bottom - candY);
           } else {
-            let candTop = Math.round(initialY + dy);
-            candTop = Math.max(14, candTop);
-            for (let k = 0; k < this.slotCount; k++) {
-              if (k === slotIndex) continue;
-              const other = this.slots[k];
-              if (other.y === null || other.h === null || other.x === null || other.w === null) continue;
-              const hOverlap = Math.min(newX + newW, other.x + other.w) - Math.max(newX, other.x);
-              if (hOverlap > 10 && (other.y + other.h) <= initialY + 8) {
-                candTop = Math.max(candTop, other.y + other.h + 12);
-              } else if (Math.abs(candTop - other.y) < snapDist) {
-                candTop = other.y;
-                this.showMagneticGuideY(other.y);
-              } else if (Math.abs(candTop - (other.y + other.h)) < snapDist) {
-                candTop = other.y + other.h;
-                this.showMagneticGuideY(other.y + other.h);
-              }
-            }
-            if (Math.abs(candTop - 14) < snapDist) {
-              candTop = 14;
-              this.showMagneticGuideY(14);
-            }
-            const calcH = (initialY + initialH) - candTop;
-            if (calcH >= minH) {
-              newY = candTop;
-              newH = calcH;
-            } else {
-              newH = minH;
-              newY = (initialY + initialH) - minH;
-            }
+            newGh = snappedGh;
           }
         }
 
-        newW = Math.max(minW, newW);
-        newH = Math.max(minH, newH);
+        slot.gx = newGx;
+        slot.gy = newGy;
+        slot.gw = newGw;
+        slot.gh = newGh;
+        slotEl.style.gridColumn = `${newGx + 1} / span ${newGw}`;
+        slotEl.style.gridRow = `${newGy + 1} / span ${newGh}`;
 
-        slot.w = newW;
-        slot.h = newH;
-        slot.x = newX;
-        slot.y = newY;
-
-        slotEl.style.left = `${newX}px`;
-        slotEl.style.top = `${newY}px`;
-        slotEl.style.width = `${newW}px`;
-        slotEl.style.height = `${newH}px`;
+        const maxRow = Math.max(this.GRID_BASE_ROWS, newGy + newGh);
+        if (maxRow > this.GRID_BASE_ROWS) {
+          this.playersGrid.style.height = 'auto';
+          this.playersGrid.style.gridTemplateRows = 'none';
+          this.playersGrid.style.gridAutoRows = `${cellPxH}px`;
+          this.playersGrid.style.overflow = 'visible';
+        }
 
         const textEl = ghostBadge.querySelector('.ghost-text');
-        if (textEl) textEl.textContent = `${newW} × ${newH}px`;
-
-        const maxR = (slot.x || 0) + newW + 40;
-        const maxB = (slot.y || 0) + newH + 40;
-        if (parseFloat(this.playersGrid.style.minWidth || 0) < maxR) {
-          this.playersGrid.style.minWidth = `${maxR}px`;
-        }
-        if (parseFloat(this.playersGrid.style.minHeight || 0) < maxB) {
-          this.playersGrid.style.minHeight = `${maxB}px`;
+        if (textEl) {
+          textEl.textContent = keep169 ? `${newGw} × ${newGh} 칸 (16:9)` : `${newGw} × ${newGh} 칸`;
         }
       };
 
@@ -1759,11 +1716,20 @@ class MultiViewManager {
         if (cancelEvt) document.removeEventListener(cancelEvt, onPointerUp);
         document.body.classList.remove('is-slot-resizing');
         if (ghostBadge) ghostBadge.remove();
-        this.clearMagneticGuides();
-        if (!hasLinkedSlots) {
-          this.preventOverlap(slotIndex);
-        }
+
+        const suppressClick = (clickEv) => {
+          clickEv.stopPropagation();
+          clickEv.preventDefault();
+          slotEl.removeEventListener('click', suppressClick, true);
+        };
+        slotEl.addEventListener('click', suppressClick, true);
+        setTimeout(() => slotEl.removeEventListener('click', suppressClick, true), 60);
+
+        this.resolveGridCollisions(slot);
+        this.activePreset = 'custom';
+        this.updateToolbarStateUI();
         this.updateGridLayout();
+        this.saveMultiviewState();
       };
 
       document.addEventListener(moveEvt, onPointerMove, isTouch ? { passive: false } : undefined);
@@ -1772,18 +1738,14 @@ class MultiViewManager {
     };
 
     handleEl.addEventListener('mousedown', (e) => {
+      if (!this.editMode) return;
       e.preventDefault();
       e.stopPropagation();
       startResizeSession(e.clientX, e.clientY, false);
     });
 
     handleEl.addEventListener('touchstart', (e) => {
-      const slot = typeof slotOrIndex === 'object' ? slotOrIndex : this.slots[slotOrIndex];
-      const slotIndex = slot ? this.slots.indexOf(slot) : -1;
-      const slotEl = slot ? (slot.slotEl || document.getElementById(`slot-${slotIndex}`)) : null;
-      if (this.layoutMode !== 'custom' || !slotEl || !slotEl.classList.contains('touch-slot-edit-mode')) {
-        return;
-      }
+      if (!this.editMode) return;
       if (!e.touches || e.touches.length !== 1) return;
       e.preventDefault();
       e.stopPropagation();
@@ -1809,7 +1771,6 @@ class MultiViewManager {
 
     const onMouseMove = (ev) => {
       ev.preventDefault();
-      // Dragging left edge leftwards (dx < 0) increases chat width; dragging rightwards (dx > 0) decreases chat width
       const dx = startX - ev.clientX;
       const slotTotalW = slotEl.offsetWidth || 400;
       const maxChatW = Math.max(170, Math.min(520, Math.floor(slotTotalW * 0.56)));
@@ -1830,18 +1791,36 @@ class MultiViewManager {
     document.addEventListener('mouseup', onMouseUp);
   }
 
+  showGridSnapPlaceholder(gx, gy, gw, gh) {
+    if (!this.playersGrid) return;
+    let ph = document.getElementById('mv-snap-placeholder');
+    if (!ph) {
+      ph = document.createElement('div');
+      ph.id = 'mv-snap-placeholder';
+      ph.className = 'snap-grid-placeholder';
+      this.playersGrid.appendChild(ph);
+    }
+    ph.style.gridColumn = `${gx + 1} / span ${gw}`;
+    ph.style.gridRow = `${gy + 1} / span ${gh}`;
+    ph.style.display = 'block';
+  }
+
+  clearGridSnapPlaceholder() {
+    const ph = document.getElementById('mv-snap-placeholder');
+    if (ph) ph.remove();
+  }
+
   setupSlotPointerDrag(slotEl, slotOrIndex) {
     slotEl.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      // Ignore if clicking on interactive controls or resize handles
-      if (e.target.closest('button, input, select, a, .slot-overlay-bottom, .slot-ctrl-btn, .slot-unmute-btn, .slot-volume-slider, .slot-vod-slider, .slot-timeshift-btn, .slot-live-status-btn, .slot-chat-column, .slot-chat-resizer, .slot-yt-endscreen, .resize-handle')) {
+      if (e.button !== 0 || document.fullscreenElement) return;
+      if (e.target.closest('button, input, select, a, .slot-overlay-bottom, .slot-overlay-top-right, .slot-empty-top-actions, .slot-ctrl-btn, .slot-audio-pill-group, .slot-volume-slider, .slot-vod-slider, .slot-timeshift-btn, .slot-live-status-btn, .slot-chat-column, .slot-chat-resizer, .slot-yt-endscreen, .resize-handle')) {
         return;
       }
 
       const slot = typeof slotOrIndex === 'object' ? slotOrIndex : this.slots[slotOrIndex];
       if (!slot) return;
       const index = this.slots.indexOf(slot);
-      if (index === -1) return;
+      if (index === -1 || !this.playersGrid) return;
 
       const startClientX = e.clientX;
       const startClientY = e.clientY;
@@ -1851,26 +1830,23 @@ class MultiViewManager {
 
       let isDragging = false;
       let ghostEl = null;
-      let dragAction = null; // { type: 'swap' | 'dock' | 'freeform', ... }
+      let dragAction = null;
 
       const onMouseMove = (ev) => {
         const dragDist = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
         if (!isDragging) {
-          if (dragDist < 6) {
-            return;
-          }
+          if (dragDist < 8) return;
           isDragging = true;
           document.body.classList.add('is-slot-dragging');
           slotEl.classList.add('slot-dragging-source');
 
-          // Create floating ghost element
           ghostEl = document.createElement('div');
           ghostEl.className = 'slot-drag-ghost';
-          ghostEl.style.width = `${slotEl.offsetWidth}px`;
-          ghostEl.style.height = `${slotEl.offsetHeight}px`;
+          ghostEl.style.width = `${Math.min(slotEl.offsetWidth, 340)}px`;
+          ghostEl.style.height = `${Math.min(slotEl.offsetHeight, 200)}px`;
 
-          const title = slot.title || (slot.active ? '실시간 방송' : `슬롯 ${index + 1}`);
-          const name = slot.channelName || (slot.active ? '스트리머' : '비어있는 슬롯');
+          const title = escapeHtml(slot.title || (slot.active ? '실시간 방송' : `슬롯 ${index + 1}`));
+          const name = escapeHtml(slot.channelName || (slot.active ? '스트리머' : '비어있는 슬롯'));
           ghostEl.innerHTML = `
             <div class="slot-drag-ghost-content">
               <div class="slot-drag-ghost-title">${name}</div>
@@ -1881,107 +1857,54 @@ class MultiViewManager {
         }
 
         if (ghostEl) {
-          ghostEl.style.left = `${ev.clientX - grabOffsetX}px`;
-          ghostEl.style.top = `${ev.clientY - grabOffsetY}px`;
+          const gwPx = parseFloat(ghostEl.style.width) || 240;
+          const ghPx = parseFloat(ghostEl.style.height) || 140;
+          ghostEl.style.left = `${ev.clientX - Math.min(grabOffsetX, gwPx / 2)}px`;
+          ghostEl.style.top = `${ev.clientY - Math.min(grabOffsetY, ghPx / 2)}px`;
         }
 
-        // Find slot element under cursor (excluding dragged slot)
         const elementsUnder = document.elementsFromPoint(ev.clientX, ev.clientY);
         const targetSlotEl = elementsUnder.find(el => el.classList && el.classList.contains('player-slot') && el !== slotEl);
+        this.clearSlotHoverClasses();
 
         if (targetSlotEl) {
-          this.clearMagneticGuides();
           const targetIdx = parseInt(targetSlotEl.id.replace('slot-', ''), 10);
-          if (isNaN(targetIdx)) return;
-
           const tRect = targetSlotEl.getBoundingClientRect();
-          const relX = (ev.clientX - tRect.left) / tRect.width;
-          const relY = (ev.clientY - tRect.top) / tRect.height;
+          const relX = (ev.clientX - tRect.left) / Math.max(1, tRect.width);
+          const relY = (ev.clientY - tRect.top) / Math.max(1, tRect.height);
 
-          this.clearSlotHoverClasses();
-
-          // Center zone (15% to 85%) -> Swap target
-          if (relX >= 0.15 && relX <= 0.85 && relY >= 0.15 && relY <= 0.85) {
+          const allowAnyZoneSwap = !this.editMode;
+          if (!isNaN(targetIdx) && targetIdx !== index && (allowAnyZoneSwap || (relX >= 0.18 && relX <= 0.82 && relY >= 0.18 && relY <= 0.82))) {
             targetSlotEl.classList.add('drag-swap-target');
+            this.clearGridSnapPlaceholder();
             dragAction = { type: 'swap', targetIndex: targetIdx };
-          } else {
-            // Edge zone -> Dock / Reorder target
-            const distL = relX;
-            const distR = 1 - relX;
-            const distT = relY;
-            const distB = 1 - relY;
-            const minDist = Math.min(distL, distR, distT, distB);
-
-            let edge = 'right';
-            if (minDist === distL) edge = 'left';
-            else if (minDist === distR) edge = 'right';
-            else if (minDist === distT) edge = 'top';
-            else if (minDist === distB) edge = 'bottom';
-
-            targetSlotEl.classList.add(`drag-edge-${edge}`);
-            dragAction = { type: 'dock', targetIndex: targetIdx, edge: edge };
-          }
-        } else {
-          // Hovering over open workspace
-          this.clearSlotHoverClasses();
-
-          const allowFreeform = this.layoutMode === 'custom' || dragDist >= 24;
-
-          if (allowFreeform && this.playersGrid) {
-            const gridRect = this.playersGrid.getBoundingClientRect();
-            let candX = ev.clientX - gridRect.left - grabOffsetX + this.playersGrid.scrollLeft;
-            let candY = ev.clientY - gridRect.top - grabOffsetY + this.playersGrid.scrollTop;
-            candX = Math.max(14, Math.round(candX));
-            candY = Math.max(14, Math.round(candY));
-
-            this.clearMagneticGuides();
-            let snappedX = false;
-            let snappedY = false;
-            const curW = slot.w || slotEl.offsetWidth || 380;
-            const curH = slot.h || slotEl.offsetHeight || 240;
-
-            for (let k = 0; k < this.slotCount; k++) {
-              if (k === index) continue;
-              const other = this.slots[k];
-              if (other.x === null || other.y === null || other.w === null || other.h === null) continue;
-
-              if (!snappedX) {
-                if (Math.abs(candX - other.x) < 14) {
-                  candX = other.x; snappedX = true; this.showMagneticGuideX(other.x);
-                } else if (Math.abs(candX - (other.x + other.w + 12)) < 14) {
-                  candX = other.x + other.w + 12; snappedX = true; this.showMagneticGuideX(other.x + other.w + 12);
-                } else if (Math.abs((candX + curW) - other.x) < 14) {
-                  candX = other.x - curW - 12; snappedX = true; this.showMagneticGuideX(other.x);
-                } else if (Math.abs((candX + curW) - (other.x + other.w)) < 14) {
-                  candX = other.x + other.w - curW; snappedX = true; this.showMagneticGuideX(other.x + other.w);
-                }
-              }
-
-              if (!snappedY) {
-                if (Math.abs(candY - other.y) < 14) {
-                  candY = other.y; snappedY = true; this.showMagneticGuideY(other.y);
-                } else if (Math.abs(candY - (other.y + other.h + 12)) < 14) {
-                  candY = other.y + other.h + 12; snappedY = true; this.showMagneticGuideY(other.y + other.h + 12);
-                } else if (Math.abs((candY + curH) - other.y) < 14) {
-                  candY = other.y - curH - 12; snappedY = true; this.showMagneticGuideY(other.y);
-                } else if (Math.abs((candY + curH) - (other.y + other.h)) < 14) {
-                  candY = other.y + other.h - curH; snappedY = true; this.showMagneticGuideY(other.y + other.h);
-                }
-              }
-            }
-
-            if (!snappedX && Math.abs(candX - 14) < 14) {
-              candX = 14; this.showMagneticGuideX(14);
-            }
-            if (!snappedY && Math.abs(candY - 14) < 14) {
-              candY = 14; this.showMagneticGuideY(14);
-            }
-
-            dragAction = { type: 'freeform', x: candX, y: candY };
-          } else {
-            dragAction = null;
+            return;
           }
         }
+
+        if (!this.editMode) {
+          this.clearGridSnapPlaceholder();
+          dragAction = null;
+          return;
+        }
+
+        // Edit Mode ON: compute target snap grid cell (gx, gy) for free movement
+        const gRect = this.playersGrid.getBoundingClientRect();
+        const ws = this.playersGrid.parentElement;
+        const gridW = Math.max(300, gRect.width || 1200);
+        const refH = Math.max(240, (ws && ws.clientHeight > 200 ? ws.clientHeight - 20 : gRect.height) || 680);
+        const colW = (gridW + 8) / this.GRID_COLS;
+        const rowH = (refH + 8) / this.GRID_BASE_ROWS;
+
+        const ptrRelX = ev.clientX - gRect.left - grabOffsetX;
+        const ptrRelY = ev.clientY - gRect.top - grabOffsetY;
+        const curGw = slot.gw || 6;
+        const curGh = slot.gh || 4;
+        const candGx = Math.max(0, Math.min(this.GRID_COLS - curGw, Math.round(ptrRelX / colW)));
+        const candGy = Math.max(0, Math.min(36, Math.round(ptrRelY / rowH)));
+
+        this.showGridSnapPlaceholder(candGx, candGy, curGw, curGh);
+        dragAction = { type: 'move', gx: candGx, gy: candGy };
       };
 
       const onMouseUp = () => {
@@ -1992,11 +1915,10 @@ class MultiViewManager {
         slotEl.classList.remove('slot-dragging-source');
         if (ghostEl) ghostEl.remove();
 
-        this.clearMagneticGuides();
+        this.clearGridSnapPlaceholder();
         this.clearSlotHoverClasses();
 
         if (isDragging) {
-          // Suppress accidental click events right after dragging
           const suppressClick = (clickEv) => {
             clickEv.stopPropagation();
             clickEv.preventDefault();
@@ -2011,27 +1933,15 @@ class MultiViewManager {
 
         if (isDragging && dragAction) {
           if (dragAction.type === 'swap') {
-            if (this.layoutMode === 'custom') {
-              this.swapCustomSlots(currentIndex, dragAction.targetIndex);
-            } else {
-              this.swapSlots(currentIndex, dragAction.targetIndex);
-            }
-          } else if (dragAction.type === 'dock') {
-            if (this.layoutMode === 'custom') {
-              this.dockSlotToEdge(currentIndex, dragAction.targetIndex, dragAction.edge);
-            } else {
-              this.reorderSlotsInGrid(currentIndex, dragAction.targetIndex, dragAction.edge);
-            }
-          } else if (dragAction.type === 'freeform') {
-            if (this.layoutMode !== 'custom') {
-              this.setLayoutMode('custom');
-            }
-            slot.x = dragAction.x;
-            slot.y = dragAction.y;
-            this.preventOverlap(currentIndex);
-            slotEl.style.left = `${slot.x}px`;
-            slotEl.style.top = `${slot.y}px`;
+            this.swapSlotPositions(currentIndex, dragAction.targetIndex);
+          } else if (dragAction.type === 'move') {
+            slot.gx = dragAction.gx;
+            slot.gy = dragAction.gy;
+            this.resolveGridCollisions(slot);
+            this.activePreset = 'custom';
+            this.updateToolbarStateUI();
             this.updateGridLayout();
+            this.saveMultiviewState();
           }
         }
       };
@@ -2039,46 +1949,6 @@ class MultiViewManager {
       document.addEventListener('mousemove', onMouseMove);
       document.addEventListener('mouseup', onMouseUp);
     });
-  }
-
-  enterTouchSlotEditMode(slotIndex) {
-    this.exitTouchSlotEditMode();
-    const slotEl = document.getElementById(`slot-${slotIndex}`);
-    if (!slotEl || this.layoutMode !== 'custom') return;
-    this.touchEditingSlotIndex = slotIndex;
-    slotEl.classList.add('touch-slot-edit-mode');
-
-    const shield = document.createElement('div');
-    shield.className = 'slot-touch-edit-shield';
-    shield.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      this.exitTouchSlotEditMode();
-    });
-    shield.addEventListener('touchend', (ev) => {
-      if (this._justEnteredTouchEditAt && (Date.now() - this._justEnteredTouchEditAt) < 450) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      this.exitTouchSlotEditMode();
-    }, { passive: false });
-    slotEl.appendChild(shield);
-
-    const badge = document.createElement('div');
-    badge.className = 'slot-touch-edit-badge';
-    badge.innerHTML = `${ICONS.expandSize} <span>크기 조절 모드 · 슬롯 탭 시 완료</span>`;
-    badge.addEventListener('touchend', (ev) => {
-      if (this._justEnteredTouchEditAt && (Date.now() - this._justEnteredTouchEditAt) < 450) return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      this.exitTouchSlotEditMode();
-    }, { passive: false });
-    badge.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      this.exitTouchSlotEditMode();
-    });
-    slotEl.appendChild(badge);
-    this._justEnteredTouchEditAt = Date.now();
   }
 
   exitTouchSlotEditMode() {
@@ -2091,25 +1961,14 @@ class MultiViewManager {
 
   setupSlotTouchGestures(slotEl, slotOrIndex) {
     let moveTimer = null;
-    let editTimer = null;
-    let gesturePhase = 'idle'; // idle | pending | move_ready | dragging | edit_mode | cancelled
+    let gesturePhase = 'idle';
     let startX = 0;
     let startY = 0;
-    let grabOffsetX = 0;
-    let grabOffsetY = 0;
-    let initSlotX = 0;
-    let initSlotY = 0;
-    let pendingCustomX = null;
-    let pendingCustomY = null;
     let dragSwapTargetIdx = null;
     let touchGhostEl = null;
-    let tapCheckX = 0;
-    let tapCheckY = 0;
-    let tapStartMs = 0;
 
     const clearTimers = () => {
       if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
-      if (editTimer) { clearTimeout(editTimer); editTimer = null; }
     };
 
     const cleanupGhost = () => {
@@ -2123,41 +1982,17 @@ class MultiViewManager {
     };
 
     slotEl.addEventListener('touchstart', (e) => {
-      if (!e.touches || e.touches.length !== 1) {
+      if (!e.touches || e.touches.length !== 1 || document.fullscreenElement) {
         clearTimers();
         cleanupGhost();
         gesturePhase = 'cancelled';
         return;
       }
-
-      const slot = typeof slotOrIndex === 'object' ? slotOrIndex : this.slots[slotOrIndex];
-      if (!slot) return;
-      const index = this.slots.indexOf(slot);
-      if (index === -1) return;
-
-      // 자유모드 편집 상태에서는 크기 조절 핸들 우선 허용, 그 외 슬롯 내 1회 탭으로 편집 종료 준비
-      if (this.layoutMode === 'custom' && slotEl.classList.contains('touch-slot-edit-mode')) {
-        if (e.target.closest('.resize-handle')) return;
-        gesturePhase = 'edit_tap_exit';
-        tapCheckX = e.touches[0].clientX;
-        tapCheckY = e.touches[0].clientY;
-        tapStartMs = Date.now();
+      if (e.target.closest('button, input, select, a, .slot-chat-messages, .slot-related-list, .slot-playlist-list, .resize-handle, .slot-chat-input-area, .slot-audio-pill-group')) {
         return;
       }
-
-      if (e.target.closest('button, input, select, a, .slot-chat-messages, .slot-related-list, .slot-playlist-list, .resize-handle, .slot-chat-input-area')) {
-        return;
-      }
-
-      const rect = slotEl.getBoundingClientRect();
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
-      grabOffsetX = Math.min(Math.max(12, startX - rect.left), Math.max(40, rect.width - 12));
-      grabOffsetY = Math.min(Math.max(12, startY - rect.top), Math.max(30, rect.height - 12));
-      initSlotX = (slot.x !== null) ? slot.x : Math.max(8, slotEl.offsetLeft || 12);
-      initSlotY = (slot.y !== null) ? slot.y : Math.max(8, slotEl.offsetTop || 12);
-      pendingCustomX = initSlotX;
-      pendingCustomY = initSlotY;
       dragSwapTargetIdx = null;
       gesturePhase = 'pending';
 
@@ -2166,30 +2001,13 @@ class MultiViewManager {
         gesturePhase = 'move_ready';
         slotEl.classList.add('touch-slot-holding-move');
         if (navigator.vibrate) try { navigator.vibrate(18); } catch (_) {}
-      }, 230);
-
-      if (this.layoutMode === 'custom') {
-        editTimer = setTimeout(() => {
-          if (gesturePhase !== 'pending' && gesturePhase !== 'move_ready') return;
-          gesturePhase = 'edit_mode';
-          slotEl.classList.remove('touch-slot-holding-move');
-          this.enterTouchSlotEditMode(index);
-          if (navigator.vibrate) try { navigator.vibrate([25, 35, 25]); } catch (_) {}
-        }, 720);
-      }
+      }, 220);
     }, { passive: true });
 
     slotEl.addEventListener('touchmove', (e) => {
       if (!e.touches || e.touches.length !== 1) return;
       const t = e.touches[0];
       const dist = Math.hypot(t.clientX - startX, t.clientY - startY);
-
-      if (gesturePhase === 'edit_tap_exit') {
-        if (Math.hypot(t.clientX - tapCheckX, t.clientY - tapCheckY) > 12) {
-          gesturePhase = 'cancelled';
-        }
-        return;
-      }
 
       if (gesturePhase === 'pending' && dist > 12) {
         clearTimers();
@@ -2201,7 +2019,6 @@ class MultiViewManager {
       const currentIndex = slot ? this.slots.indexOf(slot) : -1;
 
       if (gesturePhase === 'move_ready' && dist >= 6) {
-        if (editTimer) { clearTimeout(editTimer); editTimer = null; }
         gesturePhase = 'dragging';
         document.body.classList.add('is-slot-dragging');
         slotEl.classList.remove('touch-slot-holding-move');
@@ -2210,10 +2027,8 @@ class MultiViewManager {
         touchGhostEl = document.createElement('div');
         touchGhostEl.className = 'slot-drag-ghost';
         touchGhostEl.style.pointerEvents = 'none';
-        const ghostW = Math.min(Math.max(150, slotEl.offsetWidth || 220), 260);
-        const ghostH = Math.min(Math.max(90, slotEl.offsetHeight || 130), 155);
-        touchGhostEl.style.width = `${ghostW}px`;
-        touchGhostEl.style.height = `${ghostH}px`;
+        touchGhostEl.style.width = '220px';
+        touchGhostEl.style.height = '130px';
         const title = (slot && (slot.title || (slot.active ? '실시간 방송' : ''))) || `슬롯 ${currentIndex + 1}`;
         const name = (slot && (slot.channelName || (slot.active ? '스트리머' : '비어있는 슬롯'))) || '비어있는 슬롯';
         touchGhostEl.innerHTML = `
@@ -2223,24 +2038,16 @@ class MultiViewManager {
           </div>
         `;
         document.body.appendChild(touchGhostEl);
-        grabOffsetX = Math.round(ghostW / 2);
-        grabOffsetY = Math.round(ghostH / 2);
       }
 
       if (gesturePhase === 'dragging') {
         if (e.cancelable) e.preventDefault();
-        if (!slot || currentIndex === -1) return;
-
         if (touchGhostEl) {
-          touchGhostEl.style.left = `${t.clientX - grabOffsetX}px`;
-          touchGhostEl.style.top = `${t.clientY - grabOffsetY}px`;
+          touchGhostEl.style.left = `${t.clientX - 110}px`;
+          touchGhostEl.style.top = `${t.clientY - 65}px`;
         }
-
         const elementsUnder = document.elementsFromPoint(t.clientX, t.clientY);
-        const targetSlotEl = elementsUnder.find(
-          el => el.classList && el.classList.contains('player-slot') && el !== slotEl
-        );
-
+        const targetSlotEl = elementsUnder.find(el => el.classList && el.classList.contains('player-slot') && el !== slotEl);
         this.clearSlotHoverClasses();
         if (targetSlotEl) {
           const targetIdx = parseInt(targetSlotEl.id.replace('slot-', ''), 10);
@@ -2252,10 +2059,6 @@ class MultiViewManager {
           }
         } else {
           dragSwapTargetIdx = null;
-          if (this.layoutMode === 'custom') {
-            pendingCustomX = Math.max(8, Math.round(initSlotX + (t.clientX - startX)));
-            pendingCustomY = Math.max(8, Math.round(initSlotY + (t.clientY - startY)));
-          }
         }
       }
     }, { passive: false });
@@ -2263,43 +2066,16 @@ class MultiViewManager {
     const finishTouch = (e) => {
       const isCancel = e && e.type === 'touchcancel';
       clearTimers();
-
-      if (gesturePhase === 'edit_tap_exit' && !isCancel) {
-        const dt = Date.now() - tapStartMs;
-        const pt = e.changedTouches && e.changedTouches[0];
-        const moveD = pt ? Math.hypot(pt.clientX - tapCheckX, pt.clientY - tapCheckY) : 0;
-        if (dt < 450 && moveD < 14 && !(this._justEnteredTouchEditAt && (Date.now() - this._justEnteredTouchEditAt) < 450)) {
-          if (e.cancelable) e.preventDefault();
-          this.exitTouchSlotEditMode();
-        }
-      } else if (gesturePhase === 'dragging' && !isCancel) {
+      if (gesturePhase === 'dragging' && !isCancel) {
         const slot = typeof slotOrIndex === 'object' ? slotOrIndex : this.slots[slotOrIndex];
         const idx = slot ? this.slots.indexOf(slot) : -1;
-        if (idx !== -1) {
-          if (dragSwapTargetIdx !== null && dragSwapTargetIdx !== idx && dragSwapTargetIdx < this.slotCount) {
-            if (this.layoutMode === 'custom') {
-              slot.x = initSlotX;
-              slot.y = initSlotY;
-              this.swapCustomSlots(idx, dragSwapTargetIdx);
-            } else {
-              this.swapSlots(idx, dragSwapTargetIdx);
-            }
-            if (navigator.vibrate) try { navigator.vibrate(14); } catch (_) {}
-          } else if (this.layoutMode === 'custom' && pendingCustomX !== null && pendingCustomY !== null) {
-            slot.x = pendingCustomX;
-            slot.y = pendingCustomY;
-            this.preventOverlap(idx);
-            slotEl.style.left = `${slot.x}px`;
-            slotEl.style.top = `${slot.y}px`;
-            this.updateGridLayout();
-          }
+        if (idx !== -1 && dragSwapTargetIdx !== null && dragSwapTargetIdx !== idx && dragSwapTargetIdx < this.slotCount) {
+          this.swapSlotPositions(idx, dragSwapTargetIdx);
+          if (navigator.vibrate) try { navigator.vibrate(14); } catch (_) {}
         }
       }
-
       cleanupGhost();
       dragSwapTargetIdx = null;
-      pendingCustomX = null;
-      pendingCustomY = null;
       gesturePhase = 'idle';
     };
 
@@ -2307,151 +2083,32 @@ class MultiViewManager {
     slotEl.addEventListener('touchcancel', finishTouch, { passive: true });
   }
 
-  dockSlotToEdge(fromIndex, toIndex, edge) {
-    const fromSlot = this.slots[fromIndex];
-    const targetSlot = this.slots[toIndex];
-    if (!fromSlot || !targetSlot) return;
-
-    if (this.layoutMode !== 'custom') {
-      this.setLayoutMode('custom');
-    }
-
-    const fromEl = fromSlot.slotEl || document.getElementById(`slot-${fromIndex}`);
-    const targetEl = targetSlot.slotEl || document.getElementById(`slot-${toIndex}`);
-    const gridRect = this.playersGrid.getBoundingClientRect();
-
-    if (targetSlot.w === null || targetSlot.h === null || targetSlot.x === null || targetSlot.y === null) {
-      const tRect = targetEl ? targetEl.getBoundingClientRect() : { width: 380, height: 240, left: 14, top: 14 };
-      targetSlot.w = Math.max(260, Math.round(tRect.width));
-      targetSlot.h = Math.max(160, Math.round(tRect.height));
-      targetSlot.x = Math.max(14, Math.round(tRect.left - gridRect.left + this.playersGrid.scrollLeft));
-      targetSlot.y = Math.max(14, Math.round(tRect.top - gridRect.top + this.playersGrid.scrollTop));
-    }
-
-    if (fromSlot.w === null || fromSlot.h === null) {
-      const fRect = fromEl ? fromEl.getBoundingClientRect() : { width: 380, height: 240 };
-      fromSlot.w = Math.max(260, Math.round(fRect.width));
-      fromSlot.h = Math.max(160, Math.round(fRect.height));
-    }
-
-    const gap = 12;
-    if (edge === 'left') {
-      fromSlot.x = Math.max(14, targetSlot.x - fromSlot.w - gap);
-      fromSlot.y = targetSlot.y;
-    } else if (edge === 'right') {
-      fromSlot.x = targetSlot.x + targetSlot.w + gap;
-      fromSlot.y = targetSlot.y;
-    } else if (edge === 'top') {
-      fromSlot.x = targetSlot.x;
-      fromSlot.y = Math.max(14, targetSlot.y - fromSlot.h - gap);
-    } else if (edge === 'bottom') {
-      fromSlot.x = targetSlot.x;
-      fromSlot.y = targetSlot.y + targetSlot.h + gap;
-    }
-
-    this.preventOverlap(fromIndex);
-
-    if (fromEl) {
-      fromEl.style.position = 'absolute';
-      fromEl.style.left = `${fromSlot.x}px`;
-      fromEl.style.top = `${fromSlot.y}px`;
-      fromEl.style.width = `${fromSlot.w}px`;
-      fromEl.style.height = `${fromSlot.h}px`;
-    }
-    if (targetEl) {
-      targetEl.style.position = 'absolute';
-      targetEl.style.left = `${targetSlot.x}px`;
-      targetEl.style.top = `${targetSlot.y}px`;
-      targetEl.style.width = `${targetSlot.w}px`;
-      targetEl.style.height = `${targetSlot.h}px`;
-    }
-
-    this.updateGridLayout();
-  }
-
   swapSlots(fromIndex, toIndex) {
-    if (fromIndex >= this.slotCount || toIndex >= this.slotCount || fromIndex === toIndex) return;
-
-    const slotA = this.slots[fromIndex];
-    const slotB = this.slots[toIndex];
-
-    slotA.index = toIndex;
-    slotB.index = fromIndex;
-
-    this.slots[fromIndex] = slotB;
-    this.slots[toIndex] = slotA;
-
-    this.renderSlots();
-  }
-
-  swapCustomSlots(fromIndex, toIndex) {
-    if (fromIndex >= this.slotCount || toIndex >= this.slotCount || fromIndex === toIndex) return;
-
-    const slotA = this.slots[fromIndex];
-    const slotB = this.slots[toIndex];
-    if (!slotA || !slotB) return;
-
-    if (slotA.x === null || slotB.x === null) {
-      this.initCustomPositionsFromCurrent();
-    }
-
-    const tempX = slotA.x;
-    const tempY = slotA.y;
-    const tempW = slotA.w;
-    const tempH = slotA.h;
-
-    slotA.x = slotB.x;
-    slotA.y = slotB.y;
-    slotA.w = slotB.w;
-    slotA.h = slotB.h;
-
-    slotB.x = tempX;
-    slotB.y = tempY;
-    slotB.w = tempW;
-    slotB.h = tempH;
-
-    const elA = slotA.slotEl || document.getElementById(`slot-${fromIndex}`);
-    const elB = slotB.slotEl || document.getElementById(`slot-${toIndex}`);
-    if (elA) {
-      elA.style.left = `${slotA.x}px`;
-      elA.style.top = `${slotA.y}px`;
-      elA.style.width = `${slotA.w}px`;
-      elA.style.height = `${slotA.h}px`;
-    }
-    if (elB) {
-      elB.style.left = `${slotB.x}px`;
-      elB.style.top = `${slotB.y}px`;
-      elB.style.width = `${slotB.w}px`;
-      elB.style.height = `${slotB.h}px`;
-    }
-
-    this.updateGridLayout();
-  }
-
-  reorderSlotsInGrid(fromIndex, toIndex, edge) {
-    if (fromIndex >= this.slotCount || toIndex >= this.slotCount || fromIndex === toIndex) return;
-    const [moved] = this.slots.splice(fromIndex, 1);
-    let targetIdx = toIndex;
-    if (fromIndex < toIndex) {
-      targetIdx = toIndex - 1;
-    }
-    if (edge === 'right' || edge === 'bottom') {
-      targetIdx++;
-    }
-    targetIdx = Math.max(0, Math.min(this.slots.length, targetIdx));
-    // Ensure dropping onto another slot's edge always moves the slot if targetIdx landed back on fromIndex
-    if (targetIdx === fromIndex) {
-      targetIdx = toIndex;
-    }
-    this.slots.splice(targetIdx, 0, moved);
-    this.slots.forEach((s, idx) => { s.index = idx; });
-    this.renderSlots();
+    this.swapSlotPositions(fromIndex, toIndex);
   }
 
   getEmptySlotHTML(slot) {
     const i = slot.index;
+    const isMain = Boolean(slot.isMain);
+    const mainTitle = isMain ? '메인 지정 해제' : '메인으로 지정';
     return `
       <div class="slot-empty">
+        <span class="slot-main-pin-badge ${isMain ? 'is-visible' : ''}" id="slot-main-badge-${i}">
+          ${ICONS.starFilled}
+          <span>메인</span>
+        </span>
+        <div class="slot-empty-top-actions" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">
+          <button class="slot-ctrl-btn slot-main-pin-btn ${isMain ? 'active' : ''}" onclick="window.multiview.toggleMainSlot(${i})" title="${mainTitle}">
+            ${isMain ? ICONS.starFilled : ICONS.starOutline}
+          </button>
+          <button class="slot-ctrl-btn" onclick="window.multiview.swapSlotAction(${i})" title="다른 슬롯과 위치 바꾸기">
+            ${ICONS.swap}
+          </button>
+          ${this.slotCount > 1 ? `
+          <button class="slot-ctrl-btn" onclick="window.multiview.removeSpecificSlot(${i})" title="이 빈 슬롯 제거">
+            ${ICONS.close}
+          </button>` : ''}
+        </div>
         <div class="slot-empty-icon">${ICONS.tv}</div>
         <div style="font-size: 13.5px; font-weight: 800; color: #fff; margin-bottom: 4px;">슬롯 ${i + 1} 비어있음</div>
         <div style="font-size: 11.5px; color: var(--text-muted); margin-bottom: 12px;">원하는 플랫폼 또는 콘텐츠를 선택해 추가하세요</div>
@@ -2597,7 +2254,16 @@ class MultiViewManager {
       ? '유튜브 영상을 불러오지 못했습니다. 새로고침해 주세요.'
       : '스트림 연결에 실패했거나 일시적인 네트워크 오류가 발생했습니다.';
 
+    const isMain = Boolean(slot.isMain);
+    const mainTitle = isMain ? '메인 지정 해제' : '메인으로 지정';
+
     return `
+      <!-- Top-Left Persistent Main Pin Badge -->
+      <span class="slot-main-pin-badge ${isMain ? 'is-visible' : ''} ${isYt ? 'is-youtube' : ''}" id="slot-main-badge-${i}">
+        ${ICONS.starFilled}
+        <span>메인</span>
+      </span>
+
       <!-- Top Overlay: Streamer info & controls -->
       <div class="slot-overlay-top">
         <div class="slot-stream-info">
@@ -2607,7 +2273,7 @@ class MultiViewManager {
           ` : `<span class="slot-user-count" id="slot-user-count-${i}" style="display:none;"></span>`}
           ${streamInfoContentHtml}
         </div>
-        <div class="slot-overlay-top-right" id="slot-top-right-${i}" style="display: flex; gap: 5px; align-items: center;">
+        <div class="slot-overlay-top-right" id="slot-top-right-${i}" style="display: flex; gap: 5px; align-items: center;" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
           <button class="slot-ctrl-btn slot-reconnect-btn" onclick="window.multiview.reconnectSlot(${i})" title="${reconnectTitle}">${ICONS.refresh}</button>
           ${!isYt ? `<button class="slot-ctrl-btn" onclick="window.multiview.captureSlotScreenshot(${i})" title="현재 화면 캡처">${ICONS.camera}</button>` : ''}
           <span id="slot-rec-group-${i}" style="display: flex; gap: 5px; align-items: center;">
@@ -2616,7 +2282,9 @@ class MultiViewManager {
           <span id="slot-screen-rec-group-${i}" style="display: flex; gap: 5px; align-items: center;">
             ${screenRecBtnHtml}
           </span>
-          <button class="slot-ctrl-btn" onclick="window.multiview.closeSlot(${i})" title="화면 닫기">${ICONS.close}</button>
+          <button class="slot-ctrl-btn slot-main-pin-btn ${isMain ? 'active' : ''}" onclick="window.multiview.toggleMainSlot(${i})" title="${mainTitle}">${isMain ? ICONS.starFilled : ICONS.starOutline}</button>
+          <button class="slot-ctrl-btn slot-swap-btn" onclick="window.multiview.swapSlotAction(${i})" title="다른 슬롯과 위치 바꾸기">${ICONS.swap}</button>
+          <button class="slot-ctrl-btn slot-remove-btn" onclick="window.multiview.closeSlot(${i})" title="슬롯 제거/닫기">${ICONS.close}</button>
         </div>
       </div>
 
@@ -2625,12 +2293,20 @@ class MultiViewManager {
         <div class="slot-error-overlay" id="slot-error-overlay-${i}" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
           <div class="slot-error-card">
             <div class="slot-error-icon">
-              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              ${slot.adultBlocked
+                ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`
+                : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`}
             </div>
-            <div class="slot-error-title">${errTitle}</div>
+            <div class="slot-error-title">${slot.adultBlocked ? `${escapeHtml(slot.channelName || '19세 연령 제한 방송')} (19세 제한)` : errTitle}</div>
             <div class="slot-error-msg">${escapeHtml(slot.errorMessage || errDefaultMsg)}</div>
             <div class="slot-error-actions">
-              <button class="btn btn-sm btn-primary slot-error-retry-btn" onclick="window.multiview.reconnectSlot(${i})">
+              ${slot.adultBlocked && !(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) ? `
+                <button class="btn btn-sm btn-primary" onclick="window.app && window.app.startNaverSessionLogin({ autoReconnectSlot: ${i} })" style="display: inline-flex; align-items: center; gap: 5px;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                  <span>네이버 로그인 후 시청</span>
+                </button>
+              ` : ''}
+              <button class="btn btn-sm ${slot.adultBlocked && !(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) ? 'btn-secondary' : 'btn-primary'} slot-error-retry-btn" onclick="window.multiview.reconnectSlot(${i})">
                 ${ICONS.refresh} <span>${reconnectLabel}</span>
               </button>
               <button class="btn btn-sm btn-ghost" onclick="window.multiview.closeSlot(${i})">
@@ -2641,10 +2317,13 @@ class MultiViewManager {
         </div>
       ` : ''}
 
-      <!-- Compact Semi-Transparent Mute Indicator Button at Bottom-Left -->
-      <button class="slot-unmute-btn" onclick="window.multiview.toggleMute(${i})" title="음소거 중 (클릭하여 소리 켜기)" style="display: ${slot.muted ? 'inline-flex' : 'none'};">
-        ${ICONS.volumeMute}
-      </button>
+      <!-- Compact Bottom-Left Audio Pill Badge & Solo Pill -->
+      <div class="slot-audio-pill-group ${(slot.type === 'youtube' || slot.type === 'vod') ? 'has-seekbar' : ''}" id="slot-audio-pill-group-${i}" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
+        ${this.buildAudioPillInnerHTML(slot)}
+      </div>
+
+      <!-- Center Volume OSD (wheel adjustment feedback) -->
+      <div class="slot-volume-osd" id="slot-volume-osd-${i}" aria-hidden="true"></div>
 
       <!-- YouTube Custom Subtitle Overlay -->
       ${slot.type === 'youtube' ? `
@@ -2672,14 +2351,15 @@ class MultiViewManager {
             <button class="slot-ctrl-btn" onclick="window.multiview.toggleMute(${i})" title="${slot.muted ? '소리 켜기' : '음소거'}">
               ${slot.muted ? ICONS.volumeMute : ICONS.volumeUp}
             </button>
-            <input type="range" min="0" max="1" step="0.02" value="${slot.muted ? 0 : slot.volume}" 
-                   class="slot-volume-slider"
-                   style="width: 70px; accent-color: var(--accent-color); cursor: pointer;"
+            <input type="range" min="0" max="1" step="0.02" value="${slot.muted ? 0 : slot.volume}"
+                   class="slot-volume-slider ${isYt ? 'is-youtube' : 'is-chzzk'}"
+                   title="볼륨 드래그 조절"
                    oninput="window.multiview.setVolume(${i}, this.value)"
                    onchange="window.multiview.setVolume(${i}, this.value)"
                    onmousedown="event.stopPropagation();"
                    onclick="event.stopPropagation();"
                    draggable="false">
+            <span class="slot-vol-pct-inline" id="slot-vol-pct-inline-${i}">${slot.muted ? '0%' : `${Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100)}%`}</span>
             <button class="btn btn-sm slot-solo-btn" style="font-size: 11px; padding: 2px 6px; background: rgba(255,255,255,0.1);" onclick="window.multiview.soloAudio(${i})" title="이 슬롯만 소리 켜기">
               Solo
             </button>
@@ -3309,6 +2989,7 @@ class MultiViewManager {
         slot.title = known.liveTitle || slot.title;
       }
       slot.hasError = false;
+      slot.adultBlocked = false;
       slot.errorMessage = null;
       this.renderSlots();
     }
@@ -3324,7 +3005,19 @@ class MultiViewManager {
           slot.isLoading = false;
           slot.channelId = channelId;
           slot.lastChannelId = channelId;
+          if (data.channelName) {
+            slot.channelName = data.channelName;
+            slot.lastChannelName = data.channelName;
+          }
+          if (data.title) {
+            slot.title = data.title;
+            slot.lastTitle = data.title;
+          }
+          if (data.userCount != null) {
+            slot.userCount = data.userCount;
+          }
           slot.hasError = true;
+          slot.adultBlocked = Boolean(data.adultBlocked);
           slot.errorMessage = data.error || '방송을 재생할 수 없습니다.';
           this.renderSlots();
         }
@@ -3368,13 +3061,8 @@ class MultiViewManager {
         this.prefetchSlotChat(slot);
       }
 
-      // Check if any other slot is currently active and unmuted
-      const anyOtherUnmuted = this.slots.some(s => s.active && s.index !== slotIndex && !s.muted);
-      // By default: if no other slot is currently playing audio, start UNMUTED with sound!
-      const shouldUnmute = !anyOtherUnmuted && (!window.app || !window.app.masterMuted);
-
-      slot.muted = !shouldUnmute;
-      slot.volume = 1.0;
+      // Preserve restored slot audio preferences if available; otherwise unmute first active slot
+      const initAudio = this._resolveInitialSlotAudio(slot, slotIndex, false);
       slot.autoScroll = true;
       slot.recordJobId = null;
       slot.recordStatus = null;
@@ -3383,16 +3071,22 @@ class MultiViewManager {
 
       const video = document.createElement('video');
       video.autoplay = true;
-      video.muted = !shouldUnmute;
+      video.muted = initAudio.muted;
       video.playsInline = true;
       video.crossOrigin = 'anonymous';
       video.style.width = '100%';
       video.style.height = '100%';
       video.style.objectFit = 'contain';
-
-      const masterVol = (window.app && typeof window.app.masterVolume === 'number') ? window.app.masterVolume : 1.0;
-      video.volume = shouldUnmute ? masterVol : 0;
+      video.volume = initAudio.volume;
       slot.videoEl = video;
+
+      video.addEventListener('playing', () => {
+        if (!this.isSlotEffectivelyMuted(slot)) {
+          this.ensureAudioContextRunning();
+          this.attachVideoAnalyser(video);
+          this.startVuMeterLoop();
+        }
+      });
 
       this.bindLiveVideoEvents(slot, video);
 
@@ -3412,6 +3106,9 @@ class MultiViewManager {
 
       this.renderSlots();
       this.updateBadge();
+      this.updateAudioMixerBadge();
+      this.startVuMeterLoop();
+      this.saveMultiviewState();
     } catch (err) {
       console.error('loadStreamIntoSlot error:', err);
       const s = this.slots[slotIndex];
@@ -3448,28 +3145,36 @@ class MultiViewManager {
       const res = await fetch(`/api/videos/${videoNo}/playback`);
       const data = await res.json();
       if (!data.success || !data.streamUrl) {
+        slot.hasError = true;
+        slot.adultBlocked = Boolean(data.adultBlocked);
+        slot.errorMessage = data.error || '다시보기 주소를 불러올 수 없습니다.';
+        this.renderSlots();
         if (window.app) window.app.showToast(data.error || '다시보기 주소를 불러올 수 없습니다.', 'error');
         return;
       }
+      slot.hasError = false;
+      slot.adultBlocked = false;
+      slot.errorMessage = null;
 
-      const anyOtherUnmuted = this.slots.some(s => s.active && s.index !== slotIndex && !s.muted);
-      const shouldUnmute = !anyOtherUnmuted && (!window.app || !window.app.masterMuted);
-
-      slot.muted = !shouldUnmute;
-      slot.volume = 1.0;
+      const initAudio = this._resolveInitialSlotAudio(slot, slotIndex, false);
 
       const video = document.createElement('video');
       video.autoplay = true;
-      video.muted = !shouldUnmute;
+      video.muted = initAudio.muted;
       video.playsInline = true;
       video.crossOrigin = 'anonymous';
       video.style.width = '100%';
       video.style.height = '100%';
       video.style.objectFit = 'contain';
-
-      const masterVol = (window.app && typeof window.app.masterVolume === 'number') ? window.app.masterVolume : 1.0;
-      video.volume = shouldUnmute ? masterVol : 0;
+      video.volume = initAudio.volume;
       slot.videoEl = video;
+      video.addEventListener('playing', () => {
+        if (!this.isSlotEffectivelyMuted(slot)) {
+          this.ensureAudioContextRunning();
+          this.attachVideoAnalyser(video);
+          this.startVuMeterLoop();
+        }
+      });
 
       if (data.isHls || (data.streamUrl && data.streamUrl.includes('.m3u8'))) {
         if (window.Hls && window.Hls.isSupported()) {
@@ -3510,6 +3215,9 @@ class MultiViewManager {
       this.updateGridLayout();
       this.renderSlots();
       this.updateBadge();
+      this.updateAudioMixerBadge();
+      this.startVuMeterLoop();
+      this.saveMultiviewState();
       this.targetSlotIndex = null;
       if (this.slotSelectionBanner) this.slotSelectionBanner.style.display = 'none';
 
@@ -3553,24 +3261,25 @@ class MultiViewManager {
         return;
       }
 
-      const anyOtherUnmuted = this.slots.some(s => s.active && s.index !== slotIndex && !s.muted);
-      const shouldUnmute = !anyOtherUnmuted && (!window.app || !window.app.masterMuted);
-
-      slot.muted = !shouldUnmute;
-      slot.volume = 1.0;
+      const initAudio = this._resolveInitialSlotAudio(slot, slotIndex, false);
 
       const video = document.createElement('video');
       video.autoplay = true;
-      video.muted = !shouldUnmute;
+      video.muted = initAudio.muted;
       video.playsInline = true;
       video.crossOrigin = 'anonymous';
       video.style.width = '100%';
       video.style.height = '100%';
       video.style.objectFit = 'contain';
-
-      const masterVol = (window.app && typeof window.app.masterVolume === 'number') ? window.app.masterVolume : 1.0;
-      video.volume = shouldUnmute ? masterVol : 0;
+      video.volume = initAudio.volume;
       slot.videoEl = video;
+      video.addEventListener('playing', () => {
+        if (!this.isSlotEffectivelyMuted(slot)) {
+          this.ensureAudioContextRunning();
+          this.attachVideoAnalyser(video);
+          this.startVuMeterLoop();
+        }
+      });
 
       video.src = data.primaryMp4Url;
       video.play().catch(e => {
@@ -3592,6 +3301,9 @@ class MultiViewManager {
       this.updateGridLayout();
       this.renderSlots();
       this.updateBadge();
+      this.updateAudioMixerBadge();
+      this.startVuMeterLoop();
+      this.saveMultiviewState();
       this.targetSlotIndex = null;
       if (this.slotSelectionBanner) this.slotSelectionBanner.style.display = 'none';
 
@@ -3688,14 +3400,14 @@ class MultiViewManager {
       slot.ytRelatedVideos = null;
       slot.ytLoop = prevLoop;
       slot.ytQuality = prevQuality;
+      slot._ytAudioSynced = false;
       slot.ytSubtitlesEnabled = false;
       slot.ytSubtitleCues = null;
       slot.ytSubtitleCuesLoaded = false;
       slot.ytCurrentSubtitleText = '';
 
-      // User Request 8: YouTube slots always start with sound ON
-      slot.muted = false;
-      slot.volume = 1.0;
+      // Preserve restored slot audio preferences if saved, otherwise YouTube starts unmuted
+      this._resolveInitialSlotAudio(slot, slotIndex, !slot._hasSavedAudio);
 
       // Create dedicated YouTube embed iframe
       const iframe = document.createElement('iframe');
@@ -3715,6 +3427,9 @@ class MultiViewManager {
       this.updateGridLayout();
       this.renderSlots();
       this.updateBadge();
+      this.updateAudioMixerBadge();
+      this.startVuMeterLoop();
+      this.saveMultiviewState();
       this.targetSlotIndex = null;
       if (this.slotSelectionBanner) this.slotSelectionBanner.style.display = 'none';
 
@@ -4313,6 +4028,36 @@ class MultiViewManager {
     }
   }
 
+  _resolveInitialSlotAudio(slot, slotIndex, forceUnmute = false) {
+    const isYT = slot.type === 'youtube';
+    const masterVol = window.app
+      ? (isYT
+          ? (typeof window.app.masterYTVolume === 'number' ? window.app.masterYTVolume : 1.0)
+          : (typeof window.app.masterChzzkVolume === 'number'
+              ? window.app.masterChzzkVolume
+              : (typeof window.app.masterVolume === 'number' ? window.app.masterVolume : 1.0)))
+      : 1.0;
+    const masterMuted = window.app
+      ? (isYT ? Boolean(window.app.masterYTMuted) : Boolean(window.app.masterChzzkMuted || window.app.masterMuted))
+      : false;
+
+    if (slot._hasSavedAudio && !forceUnmute) {
+      slot.volume = typeof slot.volume === 'number' ? Math.max(0, Math.min(1, slot.volume)) : 1.0;
+      slot.muted = Boolean(slot.muted);
+    } else {
+      const anyOtherUnmuted = this.slots.some(s => s && s.active && s.index !== slotIndex && !s.muted);
+      const shouldUnmute = forceUnmute ? !masterMuted : (!anyOtherUnmuted && !masterMuted);
+      slot.muted = !shouldUnmute;
+      slot.volume = (slot._hasSavedAudio && typeof slot.volume === 'number') ? Math.max(0, Math.min(1, slot.volume)) : 1.0;
+    }
+
+    const effectivelyMuted = Boolean(slot.muted || masterMuted || (slot.volume || 0) <= 0);
+    return {
+      muted: effectivelyMuted,
+      volume: effectivelyMuted ? 0 : Math.max(0, Math.min(1, slot.volume * masterVol))
+    };
+  }
+
   destroySlotStream(slot) {
     if (!slot) return;
     if (slot.channelId) slot.lastChannelId = slot.channelId;
@@ -4370,6 +4115,7 @@ class MultiViewManager {
     slot._lastNonFatalLogAt = 0;
     slot.active = false;
     slot.hasError = false;
+    slot.adultBlocked = false;
     slot.errorMessage = null;
     slot.recordJobId = null;
     slot.recordStatus = null;
@@ -4379,23 +4125,41 @@ class MultiViewManager {
     const slot = this.slots[slotIndex];
     if (!slot) return;
     this.destroySlotStream(slot);
+    slot._hasSavedAudio = false;
+    if (this._soloState && this._soloState.active && this._soloState.slotIndex === slotIndex) {
+      this._soloState = { active: false, slotIndex: null, prevMuted: null };
+    }
 
     // If more than 1 slot, remove this slot so the grid contracts
     if (this.slotCount > 1) {
       this.slots.splice(slotIndex, 1);
       this.slots.forEach((s, idx) => { s.index = idx; });
       this.slotCount = this.slots.length;
+      if (this.lastFocusedMainIndex === slotIndex) {
+        this.lastFocusedMainIndex = null;
+      } else if (typeof this.lastFocusedMainIndex === 'number' && this.lastFocusedMainIndex > slotIndex) {
+        this.lastFocusedMainIndex--;
+      }
+      this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
     }
 
+    this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
+    this.updateAudioMixerBadge();
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(true);
+    }
+    this.startVuMeterLoop();
+    this.saveMultiviewState();
   }
 
   resetSlotToEmpty(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot) return;
     this.destroySlotStream(slot);
+    slot._hasSavedAudio = false;
     slot.active = false;
     slot.type = null;
     slot.videoId = null;
@@ -4409,6 +4173,12 @@ class MultiViewManager {
     this.renderSlots();
     this.updateBadge();
     this.updatePiPSlotOptions();
+    this.updateAudioMixerBadge();
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(true);
+    }
+    this.startVuMeterLoop();
+    this.saveMultiviewState();
   }
 
   // ================= Live Stream Auto-Recovery & Diagnostics =================
@@ -4419,10 +4189,12 @@ class MultiViewManager {
     video.addEventListener('play', () => {
       const btn = document.getElementById(`slot-play-btn-${slot.index}`);
       if (btn) btn.innerHTML = ICONS.pause;
+      this.syncSlotVuBars(slot.index);
     });
     video.addEventListener('pause', () => {
       const btn = document.getElementById(`slot-play-btn-${slot.index}`);
       if (btn) btn.innerHTML = ICONS.play;
+      this.syncSlotVuBars(slot.index);
     });
 
     let stallStartTime = 0;
@@ -4823,6 +4595,7 @@ class MultiViewManager {
         slot.consecutiveNetworkErrors = 0;
         slot.consecutiveMediaErrors = 0;
         slot.hasError = false;
+        slot.adultBlocked = false;
         slot.errorMessage = null;
         slot.hasPlayedOnce = false;
         slot._stallTimestamps = [];
@@ -4839,6 +4612,9 @@ class MultiViewManager {
       } else {
         this.sendDiagnosticLog('RECOVERY', 'FAILED', `Broadcast may have ended (${data.error || 'no masterUrl'})`, slotIndex, slot.channelName);
         slot.hasError = true;
+        slot.adultBlocked = Boolean(data.adultBlocked);
+        if (data.channelName) slot.channelName = data.channelName;
+        if (data.title) slot.title = data.title;
         slot.errorMessage = data.error || (data && data.isOnline === false ? '방송이 종료되었습니다.' : '스트림 연결에 실패했습니다.');
         this.renderSlots();
       }
@@ -4895,6 +4671,7 @@ class MultiViewManager {
     const prevChatOpen = slot.chatOpen;
 
     slot.hasError = false;
+    slot.adultBlocked = false;
     slot.errorMessage = null;
 
     try {
@@ -4932,6 +4709,18 @@ class MultiViewManager {
         const masterUrl = data.streamUrl || data.masterUrl;
 
         if (!data.success || !masterUrl) {
+          slot.adultBlocked = Boolean(data.adultBlocked);
+          if (data.channelName) {
+            slot.channelName = data.channelName;
+            slot.lastChannelName = data.channelName;
+          }
+          if (data.title) {
+            slot.title = data.title;
+            slot.lastTitle = data.title;
+          }
+          if (data.userCount != null) {
+            slot.userCount = data.userCount;
+          }
           throw new Error(data.error || '방송 스트림을 가져올 수 없습니다.');
         }
 
@@ -5037,43 +4826,279 @@ class MultiViewManager {
   }
 
   // ================= Audio & Controls =================
+  isSlotEffectivelyMuted(slot) {
+    if (!slot) return true;
+    const isYT = slot.type === 'youtube';
+    const masterMuted = window.app ? (isYT ? Boolean(window.app.masterYTMuted) : Boolean(window.app.masterChzzkMuted)) : false;
+    return Boolean(slot.muted || masterMuted || (slot.volume || 0) <= 0);
+  }
+
+  getSlotEffectiveVolume(slot) {
+    if (!slot || this.isSlotEffectivelyMuted(slot)) return 0;
+    const isYT = slot.type === 'youtube';
+    const masterVol = window.app
+      ? (isYT
+          ? (typeof window.app.masterYTVolume === 'number' ? window.app.masterYTVolume : 1.0)
+          : (typeof window.app.masterChzzkVolume === 'number' ? window.app.masterChzzkVolume : 1.0))
+      : 1.0;
+    return Math.max(0, Math.min(1, (typeof slot.volume === 'number' ? slot.volume : 1.0) * masterVol));
+  }
+
+  buildAudioPillInnerHTML(slot) {
+    const i = slot.index;
+    const isYT = slot.type === 'youtube';
+    const muted = this.isSlotEffectivelyMuted(slot);
+    if (muted) {
+      return `
+        <button class="slot-audio-pill is-muted ${isYT ? 'is-youtube' : 'is-chzzk'}"
+                onclick="if (event.shiftKey) { window.multiview.soloAudio(${i}); } else { window.multiview.toggleMute(${i}); }"
+                title="음소거 중 (클릭: 소리 켜기 / Shift+클릭: 단독 듣기)">
+          ${ICONS.volumeMute}
+        </button>
+      `;
+    }
+
+    const pct = Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100);
+    const effVol = this.getSlotEffectiveVolume(slot);
+    const litCount = effVol > 0 ? Math.max(1, Math.min(10, Math.round(effVol * 10))) : 0;
+    const isPlayingNow = slot.videoEl ? !slot.videoEl.paused : (slot.isPlaying !== false);
+    const isSoloActive = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === i);
+    const barsHtml = Array.from({ length: 10 }, (_, idx) => `<i class="vu-bar${idx < litCount ? ' lit' : ''}" data-bar="${idx}"></i>`).join('');
+    return `
+      <button class="slot-audio-pill is-unmuted ${isYT ? 'is-youtube' : 'is-chzzk'}"
+              onclick="if (event.shiftKey) { window.multiview.soloAudio(${i}); } else { window.multiview.toggleMute(${i}); }"
+              title="소리 켜짐 (${pct}%) · 클릭: 음소거 / 휠: ±5% 볼륨 조절">
+        <span class="slot-audio-pill-icon">${ICONS.volumeUp}</span>
+        <span class="slot-audio-pill-pct" id="slot-audio-pct-${i}">${pct}%</span>
+        <span class="slot-audio-pill-sep"></span>
+        <span class="slot-vu-meter ${isPlayingNow && litCount > 0 ? 'is-animating' : ''}" id="slot-vu-${i}">${barsHtml}</span>
+      </button>
+      <button class="slot-audio-solo-pill ${isSoloActive ? 'is-solo-active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}"
+              onclick="window.multiview.soloAudio(${i})"
+              title="${isSoloActive ? '단독 듣기 해제 (이전 음소거 상태 복원)' : '이 슬롯만 단독 듣기'}">S</button>
+    `;
+  }
+
+  syncSlotMainBadgeUI(slotIndex) {
+    const slot = this.slots[slotIndex];
+    const slotEl = (slot && slot.slotEl) || document.getElementById(`slot-${slotIndex}`);
+    if (!slot || !slotEl) return;
+    const isMain = Boolean(slot.isMain);
+    const isYT = slot.type === 'youtube';
+    slotEl.classList.toggle('slot-is-main', isMain);
+
+    const badgeEl = slotEl.querySelector(`#slot-main-badge-${slotIndex}`) || slotEl.querySelector('.slot-main-pin-badge');
+    if (badgeEl) {
+      badgeEl.classList.toggle('is-visible', isMain);
+      badgeEl.classList.toggle('is-youtube', isYT);
+    }
+    const pinBtn = slotEl.querySelector('.slot-main-pin-btn');
+    if (pinBtn) {
+      pinBtn.classList.toggle('active', isMain);
+      pinBtn.innerHTML = isMain ? ICONS.starFilled : ICONS.starOutline;
+      pinBtn.title = isMain ? '메인 지정 해제' : '메인으로 지정';
+    }
+  }
+
+  syncSlotVisualStates(slotIndex) {
+    const slot = this.slots[slotIndex];
+    const slotEl = (slot && slot.slotEl) || document.getElementById(`slot-${slotIndex}`);
+    if (!slot || !slotEl) return;
+    this.syncSlotMainBadgeUI(slotIndex);
+
+    const isAudioActive = Boolean(slot.active && (slot.videoEl || slot.iframeEl) && !this.isSlotEffectivelyMuted(slot));
+    slotEl.classList.remove('audio-active-chzzk', 'audio-active-youtube');
+    if (isAudioActive) {
+      slotEl.classList.add(slot.type === 'youtube' ? 'audio-active-youtube' : 'audio-active-chzzk');
+    }
+  }
+
+  showVolumeOSD(slotIndex, pct, isMuted) {
+    const osd = document.getElementById(`slot-volume-osd-${slotIndex}`);
+    if (!osd) return;
+    const clampedPct = Math.max(0, Math.min(100, Math.round(pct)));
+    const muted = Boolean(isMuted || clampedPct <= 0);
+    osd.innerHTML = `${muted ? ICONS.volumeMute : ICONS.volumeUp}<span>${muted ? '음소거' : `${clampedPct}%`}</span>`;
+    osd.classList.add('visible');
+    if (this._volumeOsdTimers[slotIndex]) {
+      clearTimeout(this._volumeOsdTimers[slotIndex]);
+    }
+    this._volumeOsdTimers[slotIndex] = setTimeout(() => {
+      osd.classList.remove('visible');
+    }, 520);
+  }
+
+  syncSlotVuBars(slotIndex) {
+    const slot = this.slots[slotIndex];
+    const vuEl = document.getElementById(`slot-vu-${slotIndex}`);
+    if (!slot || !vuEl) return;
+    const bars = vuEl.children;
+    if (!bars || bars.length === 0) return;
+
+    const effVol = this.getSlotEffectiveVolume(slot);
+    const isPlaying = slot.videoEl ? !slot.videoEl.paused : (slot.isPlaying !== false);
+    const litCount = effVol > 0 ? Math.max(1, Math.min(bars.length, Math.round(effVol * bars.length))) : 0;
+
+    vuEl.classList.toggle('is-animating', Boolean(isPlaying && litCount > 0));
+    for (let k = 0; k < bars.length; k++) {
+      bars[k].classList.toggle('lit', k < litCount);
+    }
+  }
+
+  // Zero-CPU CSS VU meter: never hijack native <video> via WebAudio or run 60fps JS loops
+  ensureAudioContextRunning() {
+    return null;
+  }
+
+  attachVideoAnalyser() {
+    return null;
+  }
+
+  startVuMeterLoop() {
+    this.stopVuMeterLoop();
+    this.slots.forEach((slot) => {
+      if (slot && slot.active) {
+        this.syncSlotVuBars(slot.index);
+      }
+    });
+  }
+
+  stopVuMeterLoop() {
+    if (this._vuRafId) {
+      cancelAnimationFrame(this._vuRafId);
+      this._vuRafId = null;
+    }
+  }
+
+  updateAudioMixerBadge() {
+    const activeAudioSlots = this.slots.filter(s => s && s.active && (s.videoEl || s.iframeEl) && !this.isSlotEffectivelyMuted(s));
+    const countEl = document.getElementById('mvActiveAudioCount');
+    const mixerBtn = document.getElementById('mvAudioMixerBtn');
+    const subEl = document.getElementById('mvAudioMixerSub');
+    if (countEl) {
+      countEl.textContent = String(activeAudioSlots.length);
+    }
+    if (subEl) {
+      subEl.textContent = `${activeAudioSlots.length}개 재생 중`;
+    }
+    if (mixerBtn) {
+      mixerBtn.classList.toggle('has-active-audio', activeAudioSlots.length > 0);
+    }
+  }
+
+  renderAudioMixerPopover(forceRebuild = true) {
+    const pop = document.getElementById('mvAudioMixerPopover');
+    const listEl = document.getElementById('mvAudioMixerList');
+    if (!pop) return;
+    const isOpen = pop.style.display === 'block' || pop.classList.contains('open');
+    if (!isOpen && !forceRebuild) return;
+
+    if (!forceRebuild && pop.querySelector('input:active')) {
+      return;
+    }
+
+    const activeAudioSlots = this.slots.filter(s => s && s.active && (s.videoEl || s.iframeEl) && !this.isSlotEffectivelyMuted(s));
+    const subEl = document.getElementById('mvAudioMixerSub');
+    if (subEl) subEl.textContent = `${activeAudioSlots.length}개 재생 중`;
+
+    const targetEl = listEl || pop;
+    if (activeAudioSlots.length === 0) {
+      targetEl.innerHTML = `<div class="mv-mixer-empty">소리가 켜진 슬롯이 없습니다.</div>`;
+      return;
+    }
+
+    const itemsHtml = activeAudioSlots.map((slot) => {
+      const i = slot.index;
+      const isYT = slot.type === 'youtube';
+      const pct = Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100);
+      const label = escapeHtml(slot.channelName || slot.title || `슬롯 ${i + 1}`);
+      const isSolo = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === i);
+      return `
+        <div class="mv-mixer-item" data-slot="${i}">
+          <div class="mv-mixer-item-top">
+            <span class="mv-mixer-dot ${isYT ? 'is-youtube' : 'is-chzzk'}"></span>
+            <span class="mv-mixer-name" title="${label}">슬롯 ${i + 1} · ${label}</span>
+            <span class="mv-mixer-pct" id="mv-mixer-pct-${i}">${pct}%</span>
+          </div>
+          <div class="mv-mixer-item-ctrls">
+            <button class="slot-ctrl-btn mv-mixer-mute-btn" onclick="window.multiview.toggleMute(${i})" title="음소거">${ICONS.volumeUp}</button>
+            <input type="range" min="0" max="1" step="0.02" value="${typeof slot.volume === 'number' ? slot.volume : 1.0}"
+                   class="mv-mixer-slider ${isYT ? 'is-youtube' : 'is-chzzk'}"
+                   oninput="window.multiview.setVolume(${i}, this.value); const p=document.getElementById('mv-mixer-pct-${i}'); if(p) p.textContent=Math.round(this.value*100)+'%';"
+                   onchange="window.multiview.setVolume(${i}, this.value)">
+            <button class="mv-mixer-solo-btn ${isSolo ? 'active' : ''}" onclick="window.multiview.soloAudio(${i})" title="단독 듣기">S</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    targetEl.innerHTML = itemsHtml;
+  }
+
   updateSlotAudioUI(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot) return;
 
-    const slotEl = document.getElementById(`slot-${slotIndex}`);
+    const effMuted = this.isSlotEffectivelyMuted(slot);
+    const isSoloActive = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === slotIndex);
+    const slotEl = (slot && slot.slotEl) || document.getElementById(`slot-${slotIndex}`);
     if (slotEl) {
       const muteBtn = slotEl.querySelector('.slot-ctrls-left .slot-ctrl-btn');
       if (muteBtn) {
-        muteBtn.innerHTML = slot.muted ? ICONS.volumeMute : ICONS.volumeUp;
-        muteBtn.title = slot.muted ? '소리 켜기' : '음소거';
+        muteBtn.innerHTML = effMuted ? ICONS.volumeMute : ICONS.volumeUp;
+        muteBtn.title = effMuted ? '소리 켜기' : '음소거';
       }
       const slider = slotEl.querySelector('.slot-volume-slider');
       if (slider && document.activeElement !== slider) {
-        slider.value = slot.muted ? 0 : slot.volume;
+        slider.value = effMuted ? 0 : slot.volume;
       }
-      const unmuteBigBtn = slotEl.querySelector('.slot-unmute-btn');
-      if (unmuteBigBtn) {
-        unmuteBigBtn.style.display = slot.muted ? 'inline-flex' : 'none';
+      const inlinePct = slotEl.querySelector(`#slot-vol-pct-inline-${slotIndex}`);
+      if (inlinePct) {
+        inlinePct.textContent = effMuted ? '0%' : `${Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100)}%`;
+      }
+      const bottomSoloBtn = slotEl.querySelector('.slot-solo-btn');
+      if (bottomSoloBtn) {
+        bottomSoloBtn.classList.toggle('is-solo-active', isSoloActive);
+      }
+      const pillGroup = slotEl.querySelector(`#slot-audio-pill-group-${slotIndex}`);
+      if (pillGroup) {
+        pillGroup.innerHTML = this.buildAudioPillInnerHTML(slot);
       }
     }
 
+    this.syncSlotVisualStates(slotIndex);
+
     if (this.pipActiveSlot && this.pipActiveSlot.index === slotIndex) {
       const pipMuteBtn = document.getElementById('pipMuteBtn');
-      if (pipMuteBtn) pipMuteBtn.innerHTML = slot.muted ? ICONS.volumeMute : ICONS.volumeUp;
+      if (pipMuteBtn) pipMuteBtn.innerHTML = effMuted ? ICONS.volumeMute : ICONS.volumeUp;
     }
+
+    this.updateAudioMixerBadge();
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(false);
+    }
+    this.syncSlotVuBars(slotIndex);
   }
 
   toggleMute(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot || (!slot.videoEl && !slot.iframeEl)) return;
     slot.muted = !slot.muted;
+    slot._hasSavedAudio = true;
+    this._soloState = { active: false, slotIndex: null, prevMuted: null };
+
+    if (!slot.muted && (slot.volume || 0) <= 0) {
+      slot.volume = 0.5;
+    }
 
     const isYT = slot.type === 'youtube';
     const masterVol = window.app ? (isYT ? (typeof window.app.masterYTVolume === 'number' ? window.app.masterYTVolume : 1.0) : (typeof window.app.masterChzzkVolume === 'number' ? window.app.masterChzzkVolume : 1.0)) : 1.0;
     const masterMuted = window.app ? (isYT ? window.app.masterYTMuted : window.app.masterChzzkMuted) : false;
 
     const effectivelyMuted = slot.muted || masterMuted;
+    if (!effectivelyMuted) {
+      this.ensureAudioContextRunning();
+    }
     if (slot.videoEl) {
       slot.videoEl.muted = effectivelyMuted;
       slot.videoEl.volume = effectivelyMuted ? 0 : Math.max(0, Math.min(1, slot.volume * masterVol));
@@ -5098,13 +5123,17 @@ class MultiViewManager {
     }
 
     this.updateSlotAudioUI(slotIndex);
+    this.renderAudioMixerPopover(false);
+    this.saveMultiviewState();
   }
 
-  setVolume(slotIndex, val) {
+  setVolume(slotIndex, val, opts = {}) {
     const slot = this.slots[slotIndex];
     if (!slot || (!slot.videoEl && !slot.iframeEl)) return;
     const num = Math.max(0, Math.min(1, parseFloat(val) || 0));
+    const prevMuted = Boolean(slot.muted);
     slot.volume = num;
+    slot._hasSavedAudio = true;
 
     const isYT = slot.type === 'youtube';
     const masterVol = window.app ? (isYT ? (typeof window.app.masterYTVolume === 'number' ? window.app.masterYTVolume : 1.0) : (typeof window.app.masterChzzkVolume === 'number' ? window.app.masterChzzkVolume : 1.0)) : 1.0;
@@ -5112,7 +5141,13 @@ class MultiViewManager {
 
     if (num > 0) {
       slot.muted = false;
+      if (prevMuted && this._soloState && this._soloState.active && this._soloState.slotIndex !== slotIndex) {
+        this._soloState = { active: false, slotIndex: null, prevMuted: null };
+      }
       const effectivelyMuted = masterMuted;
+      if (!effectivelyMuted) {
+        this.ensureAudioContextRunning();
+      }
       if (slot.videoEl) {
         slot.videoEl.muted = effectivelyMuted;
         slot.videoEl.volume = effectivelyMuted ? 0 : Math.max(0, Math.min(1, num * masterVol));
@@ -5147,73 +5182,127 @@ class MultiViewManager {
       }
     }
 
-    // Direct UI update: Never destroy DOM while dragging the slider!
-    const slotEl = document.getElementById(`slot-${slotIndex}`);
+    // Direct UI update: Never destroy bottom slider DOM while dragging it
+    const pct = Math.round(num * 100);
+    const effMuted = this.isSlotEffectivelyMuted(slot);
+    const slotEl = (slot && slot.slotEl) || document.getElementById(`slot-${slotIndex}`);
     if (slotEl) {
       const muteBtn = slotEl.querySelector('.slot-ctrls-left .slot-ctrl-btn');
       if (muteBtn) {
-        muteBtn.innerHTML = slot.muted ? ICONS.volumeMute : ICONS.volumeUp;
-        muteBtn.title = slot.muted ? '소리 켜기' : '음소거';
+        muteBtn.innerHTML = effMuted ? ICONS.volumeMute : ICONS.volumeUp;
+        muteBtn.title = effMuted ? '소리 켜기' : '음소거';
       }
-      const unmuteBigBtn = slotEl.querySelector('.slot-unmute-btn');
-      if (unmuteBigBtn) {
-        unmuteBigBtn.style.display = slot.muted ? 'inline-flex' : 'none';
+      const slider = slotEl.querySelector('.slot-volume-slider');
+      if (slider && document.activeElement !== slider) {
+        slider.value = effMuted ? 0 : num;
+      }
+      const inlinePct = slotEl.querySelector(`#slot-vol-pct-inline-${slotIndex}`);
+      if (inlinePct) {
+        inlinePct.textContent = effMuted ? '0%' : `${pct}%`;
+      }
+      const pillGroup = slotEl.querySelector(`#slot-audio-pill-group-${slotIndex}`);
+      if (pillGroup) {
+        const pctSpan = pillGroup.querySelector(`#slot-audio-pct-${slotIndex}`);
+        if (pctSpan && !effMuted) {
+          pctSpan.textContent = `${pct}%`;
+        } else {
+          pillGroup.innerHTML = this.buildAudioPillInnerHTML(slot);
+        }
       }
     }
+
+    this.syncSlotVisualStates(slotIndex);
+    this.syncSlotVuBars(slotIndex);
+
     if (this.pipActiveSlot && this.pipActiveSlot.index === slotIndex) {
       const pipMuteBtn = document.getElementById('pipMuteBtn');
-      if (pipMuteBtn) pipMuteBtn.innerHTML = slot.muted ? ICONS.volumeMute : ICONS.volumeUp;
+      if (pipMuteBtn) pipMuteBtn.innerHTML = effMuted ? ICONS.volumeMute : ICONS.volumeUp;
     }
+
+    const mixerPct = document.getElementById(`mv-mixer-pct-${slotIndex}`);
+    if (mixerPct) mixerPct.textContent = `${pct}%`;
+
+    this.updateAudioMixerBadge();
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block' && prevMuted !== Boolean(slot.muted)) {
+      this.renderAudioMixerPopover(false);
+    }
+
+    if (opts && opts.showOsd) {
+      this.showVolumeOSD(slotIndex, pct, effMuted);
+    }
+    this.scheduleSaveMultiviewState();
   }
 
   soloAudio(slotIndex) {
+    const target = this.slots[slotIndex];
+    if (!target) return;
+
+    const isSameSolo = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === slotIndex);
+    if (isSameSolo && this._soloState.prevMuted instanceof Map) {
+      const prevMap = this._soloState.prevMuted;
+      this._soloState = { active: false, slotIndex: null, prevMuted: null };
+      this.slots.forEach((s) => {
+        if (prevMap.has(s.index)) {
+          s.muted = Boolean(prevMap.get(s.index));
+        }
+      });
+    } else {
+      const prevMuted = new Map();
+      this.slots.forEach((s) => prevMuted.set(s.index, Boolean(s.muted)));
+      this._soloState = { active: true, slotIndex, prevMuted };
+      this.slots.forEach((s, idx) => {
+        if (idx === slotIndex) {
+          s.muted = false;
+          if ((s.volume || 0) <= 0) s.volume = 0.7;
+        } else {
+          s.muted = true;
+        }
+      });
+      this.ensureAudioContextRunning();
+    }
+
     this.slots.forEach((s, idx) => {
+      s._hasSavedAudio = true;
       const isYT = s.type === 'youtube';
       const masterVol = window.app ? (isYT ? (typeof window.app.masterYTVolume === 'number' ? window.app.masterYTVolume : 1.0) : (typeof window.app.masterChzzkVolume === 'number' ? window.app.masterChzzkVolume : 1.0)) : 1.0;
       const masterMuted = window.app ? (isYT ? window.app.masterYTMuted : window.app.masterChzzkMuted) : false;
+      const effectivelyMuted = s.muted || masterMuted;
 
-      if (idx === slotIndex) {
-        s.muted = false;
-        if (s.videoEl) {
-          s.videoEl.muted = masterMuted;
-          s.videoEl.volume = masterMuted ? 0 : Math.max(0, Math.min(1, s.volume * masterVol));
-          if (!masterMuted && s.videoEl.paused) {
-            s.videoEl.play().catch(e => console.warn(e));
-          }
-        } else if (s.iframeEl) {
-          try {
-            s.iframeEl.contentWindow.postMessage({
-              action: masterMuted ? 'mute' : 'unmute',
-              slotIndex: idx
-            }, '*');
+      if (s.videoEl) {
+        s.videoEl.muted = effectivelyMuted;
+        s.videoEl.volume = effectivelyMuted ? 0 : Math.max(0, Math.min(1, s.volume * masterVol));
+        if (!effectivelyMuted && s.videoEl.paused) {
+          s.videoEl.play().catch(e => console.warn(e));
+        }
+      } else if (s.iframeEl) {
+        try {
+          s.iframeEl.contentWindow.postMessage({
+            action: effectivelyMuted ? 'mute' : 'unmute',
+            slotIndex: idx
+          }, '*');
+          if (!effectivelyMuted) {
             s.iframeEl.contentWindow.postMessage({
               action: 'setVolume',
               slotIndex: idx,
-              volume: masterMuted ? 0 : Math.round(s.volume * masterVol * 100)
+              volume: Math.round(s.volume * masterVol * 100)
             }, '*');
-          } catch (e) {}
-        }
-      } else {
-        s.muted = true;
-        if (s.videoEl) {
-          s.videoEl.muted = true;
-          s.videoEl.volume = 0;
-        } else if (s.iframeEl) {
-          try {
-            s.iframeEl.contentWindow.postMessage({
-              action: 'mute',
-              slotIndex: idx
-            }, '*');
-          } catch (e) {}
-        }
+          }
+        } catch (e) {}
       }
       this.updateSlotAudioUI(idx);
     });
+
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(true);
+    }
+    this.saveMultiviewState();
   }
 
   muteAll() {
+    this._soloState = { active: false, slotIndex: null, prevMuted: null };
     this.slots.forEach((s, idx) => {
       s.muted = true;
+      s._hasSavedAudio = true;
       if (s.videoEl) {
         s.videoEl.muted = true;
         s.videoEl.volume = 0;
@@ -5227,6 +5316,10 @@ class MultiViewManager {
       }
       this.updateSlotAudioUI(idx);
     });
+    if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
+      this.renderAudioMixerPopover(true);
+    }
+    this.saveMultiviewState();
   }
 
   applyMasterVolumeToChzzk(vol, isMuted) {
@@ -5317,17 +5410,30 @@ class MultiViewManager {
   }
 
   toggleFullscreen(slotIndex) {
-    const slotEl = document.getElementById(`slot-${slotIndex}`);
-    if (!slotEl) return;
     const slot = this.slots[slotIndex];
+    const slotEl = (slot && slot.slotEl) || document.getElementById(`slot-${slotIndex}`);
+    if (!slotEl) return;
 
-    if (!document.fullscreenElement) {
-      slotEl.requestFullscreen().catch(e => console.log(e));
+    const currentFs = document.fullscreenElement || document.webkitFullscreenElement;
+    if (!currentFs) {
+      const req = slotEl.requestFullscreen || slotEl.webkitRequestFullscreen;
+      if (typeof req === 'function') {
+        Promise.resolve(req.call(slotEl)).catch(e => console.log('Fullscreen failed:', e));
+      }
       if (slot && slot.active && slot.type === 'live' && slot.channelId && slot.chatOpen && !slot.chatSocket) {
         this.connectSlotChat(slot);
       }
+    } else if (currentFs !== slotEl) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      const req = slotEl.requestFullscreen || slotEl.webkitRequestFullscreen;
+      if (typeof exit === 'function' && typeof req === 'function') {
+        Promise.resolve(exit.call(document)).then(() => req.call(slotEl)).catch(e => console.log('Fullscreen switch failed:', e));
+      }
     } else {
-      document.exitFullscreen();
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (typeof exit === 'function') {
+        Promise.resolve(exit.call(document)).catch(e => console.log('Exit fullscreen failed:', e));
+      }
     }
   }
 
@@ -6936,10 +7042,8 @@ class MultiViewManager {
       }
       clearTimeout(mvResizeTimer);
       mvResizeTimer = setTimeout(() => {
-        if (this.layoutMode === 'focus' || this.layoutMode === 'auto') {
-          this.updateGridLayout();
-          this.applySlotLayoutStyles();
-        }
+        this.updateGridLayout();
+        this.applySlotLayoutStyles();
         if (this._inShortformSuspend) {
           this.syncShortformPiP();
         }
@@ -7145,9 +7249,12 @@ class MultiViewManager {
   onEnterMultiviewTab() {
     this.isPiPClosedByUser = false;
     this.hidePiP();
+    this.updateAudioMixerBadge();
+    this.startVuMeterLoop();
   }
 
   onLeaveMultiviewTab() {
+    this.stopVuMeterLoop();
     if (this._inShortformSuspend) {
       this.syncShortformPiP();
       return;
@@ -7434,7 +7541,7 @@ class MultiViewManager {
             this.closeSlot(slot.index);
             continue;
           }
-          if (data && data.success && data.userCount != null) {
+          if (data && (data.success || data.isOnline) && data.userCount != null) {
             slot.userCount = data.userCount;
             const el = document.getElementById(`slot-user-count-${slot.index}`);
             if (el) {

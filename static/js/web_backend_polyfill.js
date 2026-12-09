@@ -833,6 +833,9 @@
     var initWatchdog = null;
     var tapOverlay = document.getElementById('tapToPlayOverlay');
 
+    var pendingVolume = null;
+    var pendingMuted = null;
+
     function postParent(payload) {
       try {
         payload.slotIndex = slotIndex;
@@ -935,6 +938,16 @@
           }
         } catch(e) {}
       }
+      if (d.action === 'mute') pendingMuted = true;
+      else if (d.action === 'unmute') pendingMuted = false;
+      else if (d.action === 'setVolume') {
+        var reqVol = (typeof d.volume === 'number') ? d.volume : d.value;
+        if (typeof reqVol === 'number' && !isNaN(reqVol)) {
+          pendingVolume = Math.max(0, Math.min(100, Math.round(reqVol)));
+          pendingMuted = (pendingVolume <= 0);
+        }
+      }
+
       if (!player) return;
       try {
         if (nativeCaptionsEnabled) {
@@ -995,6 +1008,14 @@
               postParent({ type: 'yt_preloaded' });
               return;
             }
+            try {
+              if (pendingMuted === true) {
+                player.mute();
+              } else {
+                if (typeof player.unMute === 'function') player.unMute();
+                if (pendingVolume !== null && typeof player.setVolume === 'function') player.setVolume(pendingVolume);
+              }
+            } catch (_) {}
             postParent({ type: 'yt_ready' });
             attemptAutoplay();
           },
@@ -1249,6 +1270,16 @@
         return;
       }
 
+      if (d.action === 'mute') pendingMuted = true;
+      else if (d.action === 'unmute') pendingMuted = false;
+      else if (d.action === 'setVolume') {
+        var reqVol = (typeof d.volume === 'number') ? d.volume : d.value;
+        if (typeof reqVol === 'number' && !isNaN(reqVol)) {
+          pendingVolume = Math.max(0, Math.min(100, Math.round(reqVol)));
+          pendingMuted = (pendingVolume <= 0);
+        }
+      }
+
       if (!player) return;
       try {
         if (d.action === 'activatePreloaded') {
@@ -1286,10 +1317,15 @@
         } else if (d.action === 'unmute') {
           player.unMute();
         } else if (d.action === 'setVolume') {
-          var vol = (typeof d.volume === 'number') ? d.volume : d.value;
-          if (typeof vol === 'number') {
+          var rawVol = (typeof d.volume === 'number') ? d.volume : d.value;
+          if (typeof rawVol === 'number' && !isNaN(rawVol)) {
+            var vol = Math.max(0, Math.min(100, Math.round(rawVol)));
             player.setVolume(vol);
-            if (vol > 0 && typeof player.isMuted === 'function' && player.isMuted()) player.unMute();
+            if (vol <= 0) {
+              player.mute();
+            } else if (typeof player.isMuted === 'function' && player.isMuted()) {
+              player.unMute();
+            }
           }
         } else if (d.action === 'seek' || d.action === 'seekTo') {
           var sec = (typeof d.seconds === 'number') ? d.seconds : d.value;

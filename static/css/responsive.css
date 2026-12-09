@@ -714,82 +714,36 @@
       flex-shrink: 0 !important;
     }
 
-    .multiview-toolbar > div {
+    .mv-toolbar-left,
+    .mv-toolbar-center,
+    .mv-toolbar-right {
       flex-wrap: wrap !important;
       width: 100% !important;
       min-width: 0 !important;
-      gap: 4px !important;
+      gap: 5px !important;
+      justify-content: flex-start !important;
     }
 
-    .multiview-toolbar .btn-sm {
-      padding: 4px 7px !important;
+    .mv-toolbar-btn,
+    .mv-edit-switch {
+      height: 26px !important;
+      padding: 0 8px !important;
       font-size: 11px !important;
     }
 
-    .layout-mode-group {
-      width: 100% !important;
-      margin-left: 0 !important;
-      display: flex !important;
-      flex-wrap: wrap !important;
-      gap: 3px !important;
-    }
-
-    .layout-mode-btn {
-      flex: 1 1 auto !important;
-      font-size: 11px !important;
-      padding: 4px 6px !important;
-      text-align: center !important;
-    }
-
-    #slotCountDisplay {
-      margin-left: 0 !important;
-      font-size: 11px !important;
-    }
-
-    /* 세로모드 일반 정렬 모드(mode-auto): 세로 1열 스택 */
-    .players-grid.mode-auto:not(.mode-focus):not(.mode-custom) {
-      display: flex !important;
-      flex-direction: column !important;
-      gap: 8px !important;
-      height: auto !important;
-      flex: none !important;
-      width: 100% !important;
-      overflow: visible !important;
-    }
-
-    .players-grid.mode-auto:not(.mode-focus):not(.mode-custom) .player-slot {
-      display: flex !important;
-      flex-direction: column !important;
-      width: 100% !important;
-      min-width: 0 !important;
-      max-width: 100% !important;
-      height: auto !important;
-      min-height: 0 !important;
-      position: relative !important;
-      grid-column: auto !important;
-      grid-row: auto !important;
-    }
-
-    .players-grid.mode-auto:not(.mode-focus):not(.mode-custom) .slot-video-area {
-      width: 100% !important;
-      aspect-ratio: 16 / 9 !important;
-      height: auto !important;
-      flex: none !important;
-    }
-
-    /* 세로모드 메인 1대형(mode-focus): 상단 메인 1개 전체폭 + 아래 1줄당 2개씩 배치 */
-    .players-grid.mode-focus:not(.mode-custom),
-    .players-grid.mode-focus.mode-focus-portrait {
+    /* 세로모드 스냅 그리드: 세로 스택 / 메인 핀이 있으면 메인 상단 + 서브 2열 */
+    .players-grid.mode-snap-grid.mode-mobile-portrait {
       display: grid !important;
       gap: 6px !important;
       width: 100% !important;
       height: auto !important;
+      flex: none !important;
       min-height: 0 !important;
       overflow: visible !important;
       align-content: start !important;
     }
 
-    .players-grid.mode-focus.mode-focus-portrait .player-slot {
+    .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot {
       display: flex !important;
       flex-direction: column !important;
       width: 100% !important;
@@ -800,30 +754,14 @@
       position: relative !important;
     }
 
-    .players-grid.mode-focus.mode-focus-portrait .player-slot .slot-video-area {
+    .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot .slot-video-area {
       width: 100% !important;
       aspect-ratio: 16 / 9 !important;
       height: auto !important;
       flex: none !important;
     }
 
-    /* 세로 메인 1대형 2열 서브 슬롯 컴팩트 UI */
-    .players-grid.mode-focus.mode-focus-portrait .player-slot:not(#slot-0) .slot-header {
-      padding: 3px 5px !important;
-      min-height: 24px !important;
-    }
-
-    .players-grid.mode-focus.mode-focus-portrait .player-slot:not(#slot-0) .slot-title {
-      font-size: 10.5px !important;
-    }
-
-    .players-grid.mode-focus.mode-focus-portrait .player-slot:not(#slot-0) .slot-btn {
-      min-width: 20px !important;
-      min-height: 20px !important;
-      padding: 2px 3px !important;
-    }
-
-    .players-grid.mode-focus.mode-focus-portrait .player-slot:not(#slot-0) .slot-overlay-bottom {
+    .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot:not(.slot-is-main) .slot-overlay-bottom {
       padding: 2px 4px !important;
     }
 
@@ -887,7 +825,9 @@
       display: none;
     }
 
-    .multiview-toolbar > div {
+    .mv-toolbar-left,
+    .mv-toolbar-center,
+    .mv-toolbar-right {
       display: flex !important;
       flex-direction: row !important;
       flex-wrap: nowrap !important;
@@ -897,17 +837,8 @@
       gap: 4px !important;
     }
 
-    .layout-mode-group {
-      width: auto !important;
-      flex: 0 0 auto !important;
-      flex-wrap: nowrap !important;
-      margin-left: 0 !important;
-      padding: 2px 3px !important;
-      gap: 2px !important;
-    }
-
-    .layout-mode-btn,
-    .multiview-toolbar .btn-sm {
+    .mv-toolbar-btn,
+    .mv-edit-switch {
       flex: 0 0 auto !important;
       white-space: nowrap !important;
       height: 25px !important;
@@ -918,13 +849,6 @@
       align-items: center !important;
       justify-content: center !important;
       gap: 4px !important;
-    }
-
-    #slotCountDisplay {
-      width: auto !important;
-      white-space: nowrap !important;
-      font-size: 11px !important;
-      margin-left: 4px !important;
     }
 
     .mv-mobile-bottom-bar {
@@ -943,10 +867,8 @@
       overflow: hidden !important;
     }
 
-    .players-grid:not(.mode-custom),
-    .players-grid.dynamic-grid:not(.mode-custom),
-    .players-grid.mode-focus:not(.mode-custom),
-    .players-grid.mode-auto:not(.mode-custom) {
+    .players-grid.mode-snap-grid,
+    .players-grid.dynamic-grid {
       display: grid !important;
       flex: 1 1 auto !important;
       width: 100% !important;
@@ -956,7 +878,7 @@
       overflow: hidden !important;
     }
 
-    .players-grid:not(.mode-custom) .player-slot {
+    .players-grid.mode-snap-grid .player-slot {
       display: flex !important;
       flex-direction: row !important;
       width: 100% !important;
@@ -967,7 +889,7 @@
       position: relative !important;
     }
 
-    .players-grid:not(.mode-custom) .slot-video-area {
+    .players-grid.mode-snap-grid .slot-video-area {
       width: 100% !important;
       height: 100% !important;
       aspect-ratio: auto !important;
@@ -989,30 +911,6 @@
       border-top: none !important;
       border-left: 1px solid var(--border-color) !important;
     }
-  }
-
-  .players-grid.mode-custom {
-    display: block !important;
-    position: relative !important;
-    width: 100% !important;
-    min-height: 70vh !important;
-    height: auto !important;
-    overflow: auto !important;
-  }
-
-  .players-grid.mode-custom .player-slot {
-    position: absolute !important;
-    display: flex !important;
-    flex-direction: column !important;
-    touch-action: none !important;
-  }
-
-  .players-grid.mode-custom .slot-video-area {
-    width: 100% !important;
-    height: 100% !important;
-    aspect-ratio: auto !important;
-    flex: 1 1 auto !important;
-    min-height: 0 !important;
   }
 
   /* 슬롯 하단 오버레이 컨트롤바 반응형 압축 */
@@ -1178,24 +1076,25 @@
    - 정렬/메인1대형/자유 모드 공통: 230ms 꾹 누르고 드래그 시 다른 슬롯과 위치 교환
    - 자유모드 전용: 720ms 이상 정지 상태로 꾹 누르기 -> 해당 슬롯 크기 조절 편집 모드 진입
    ============================================================ */
-html.is-touch-mobile .players-grid.mode-custom .resize-handle,
-html.is-android-apk .players-grid.mode-custom .resize-handle {
+html.is-touch-mobile .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-handle,
+html.is-android-apk .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-handle {
   display: none !important;
   pointer-events: none !important;
 }
 
 @media (hover: none) and (pointer: coarse) {
-  .players-grid.mode-custom .resize-handle {
+  .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-handle {
     display: none !important;
     pointer-events: none !important;
   }
-  .players-grid.mode-custom .player-slot.touch-slot-edit-mode .resize-handle {
+  .players-grid.mode-snap-grid.edit-mode-active .resize-handle,
+  .players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .resize-handle {
     display: block !important;
     pointer-events: auto !important;
   }
 }
 
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode {
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode {
   box-shadow: 0 0 0 2.5px #00ffa3, 0 0 24px rgba(0, 255, 163, 0.4) !important;
   z-index: 80 !important;
 }
@@ -1212,30 +1111,30 @@ html.is-android-apk .players-grid.mode-custom .resize-handle {
   z-index: 76 !important;
 }
 
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .resize-handle {
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .resize-handle {
   display: block !important;
   pointer-events: auto !important;
   z-index: 95 !important;
 }
 
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-tl,
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-tr,
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-bl,
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-br {
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-tl,
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-tr,
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-bl,
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-br {
   width: 24px !important;
   height: 24px !important;
   background: radial-gradient(circle, #00ffa3 42%, rgba(0, 255, 163, 0.25) 70%, transparent 72%) !important;
   border-radius: 50%;
 }
 
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-top,
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-bottom {
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-top,
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-bottom {
   height: 14px !important;
   background: rgba(0, 255, 163, 0.16);
 }
 
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-left,
-.players-grid.mode-custom .player-slot.touch-slot-edit-mode .rh-right {
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-left,
+.players-grid.mode-snap-grid .player-slot.touch-slot-edit-mode .rh-right {
   width: 14px !important;
   background: rgba(0, 255, 163, 0.16);
 }

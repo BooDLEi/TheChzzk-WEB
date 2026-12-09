@@ -184,7 +184,20 @@ class ChzzkApp {
     this.mobileHomeBmOfflineBadge = document.getElementById('mobileHomeBmOfflineBadge');
     this.vaultBadge = document.getElementById('vault-badge');
 
-    // Settings & Secure 1-Time Follow Import
+    // Settings & Secure 1-Time Follow Import + Optional PC 19+ Naver Login
+    this.pcAdultLoginSection = document.getElementById('pcAdultLoginSection');
+    this.naverSessionLoginBtn = document.getElementById('naverSessionLoginBtn');
+    this.naverSessionLogoutBtn = document.getElementById('naverSessionLogoutBtn');
+    this.naverPersistLoginChk = document.getElementById('naverPersistLoginChk');
+    this.naverAuthStatusBox = document.getElementById('naverAuthStatusBox');
+    this.naverAuthStatusIcon = document.getElementById('naverAuthStatusIcon');
+    this.naverAuthStatusText = document.getElementById('naverAuthStatusText');
+    this.naverAuthStatusSub = document.getElementById('naverAuthStatusSub');
+    this.naverSessionCookieInput = document.getElementById('naverSessionCookieInput');
+    this.naverSessionCookieBtn = document.getElementById('naverSessionCookieBtn');
+    if (this.pcAdultLoginSection && window.__IS_STATIC_WEB__) {
+      this.pcAdultLoginSection.style.display = 'none';
+    }
     this.openBrowserLoginBtn = document.getElementById('openBrowserLoginBtn');
     this.openDefaultBrowserBtn = document.getElementById('openDefaultBrowserBtn');
     this.cookieInput = document.getElementById('cookieInput');
@@ -288,6 +301,17 @@ class ChzzkApp {
     }
     if (this.refreshBookmarksBtn) {
       this.refreshBookmarksBtn.addEventListener('click', () => this.fetchBookmarks());
+    }
+
+    // PC Optional 19+ Naver Session Login / Logout / Cookie Login
+    if (this.naverSessionLoginBtn) {
+      this.naverSessionLoginBtn.addEventListener('click', () => this.startNaverSessionLogin());
+    }
+    if (this.naverSessionLogoutBtn) {
+      this.naverSessionLogoutBtn.addEventListener('click', () => this.logoutNaverSession());
+    }
+    if (this.naverSessionCookieBtn) {
+      this.naverSessionCookieBtn.addEventListener('click', () => this.loginWithNaverCookies());
     }
 
     // Browser 1-Time Import & Manual Cookies
@@ -656,7 +680,7 @@ class ChzzkApp {
     } else if (isMobile && this.homeBookmarkFilterActive && this.currentTab === 'explore') {
       this.renderMobileHomeBookmarks();
     }
-    if (window.multiview && (window.multiview.layoutMode === 'focus' || window.multiview.layoutMode === 'auto')) {
+    if (window.multiview && typeof window.multiview.updateGridLayout === 'function') {
       window.multiview.updateGridLayout();
       window.multiview.applySlotLayoutStyles();
     }
@@ -995,12 +1019,16 @@ class ChzzkApp {
     const genre = escapeHtml(item.categoryValue || '종합 / 토크');
     const isBookmarked = bookmarkIds.has(item.channelId);
     const notifyEnabled = this.isChannelNotifyEnabled(item.channelId);
+    const adultBadgeHtml = item.adult
+      ? '<div class="card-badge-adult" title="19세 연령 제한 방송">19</div>'
+      : '';
 
     return `
       <div class="live-card" data-channel-id="${item.channelId}">
         <div class="card-thumb-wrap" onclick="window.app.handleCardClick('${item.channelId}')" oncontextmenu="event.preventDefault(); window.app.openInMultiviewBackground('${item.channelId}')" title="클릭하여 멀티뷰 슬롯에서 시청 (우클릭: 현재 화면 유지하며 멀티뷰에 추가)">
           <img src="${thumb}" loading="lazy" decoding="async" alt="${nameEsc}" onerror="this.onerror=null; this.src='./static/img/favicon.png';">
           <div class="card-badge-live">LIVE</div>
+          ${adultBadgeHtml}
           <div class="card-badge-category" title="클릭하여 '${genre}' 방송 모아보기" onclick="event.stopPropagation(); window.app.filterByCategory('${genre.replace(/'/g, "\\'")}')">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg><span class="card-cat-text">${genre}</span>
           </div>
@@ -2221,13 +2249,200 @@ class ChzzkApp {
     }
   }
 
-  async checkLoginStatus() {
+  // ================= Optional PC Naver Login Session (19+ Adult Broadcasts) =================
+  async startNaverSessionLogin(opts = {}) {
+    if (window.__IS_STATIC_WEB__) {
+      this.showToast('웹버전에서는 보안상 네이버 로그인 연동을 지원하지 않습니다. PC 클라이언트를 이용해주세요.', 'warning');
+      return;
+    }
+
+    const persist = this.naverPersistLoginChk ? Boolean(this.naverPersistLoginChk.checked) : true;
+    this.showToast('네이버 로그인 창이 열립니다. 성인인증된 계정으로 로그인을 완료해주세요.', 'info');
+    if (this.naverAuthStatusText) {
+      this.naverAuthStatusText.textContent = '네이버 로그인 창이 열렸습니다...';
+      this.naverAuthStatusText.style.color = '#38bdf8';
+    }
+    if (this.naverAuthStatusSub) {
+      this.naverAuthStatusSub.textContent = persist
+        ? '로그인 완료 시 로컬 PC에 세션이 안전하게 유지됩니다.'
+        : '로그인 완료 시 현재 실행 동안만 메모리에 보관됩니다 (종료 시 자동 삭제).';
+    }
+
     try {
-      const res = await fetch('/api/user/status');
+      const res = await fetch('/api/user/naver-login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ persist })
+      });
       const data = await res.json();
+      if (!data.success) {
+        this.showToast(data.error || '네이버 로그인 창 실행 실패', 'error');
+        return;
+      }
+
+      if (this.naverLoginPollInterval) clearInterval(this.naverLoginPollInterval);
+      this.naverLoginPollInterval = setInterval(async () => {
+        try {
+          const sRes = await fetch('/api/user/naver-login-status');
+          const sData = await sRes.json();
+          if (sData.status === 'logging_in') {
+            if (this.naverAuthStatusText) {
+              this.naverAuthStatusText.textContent = '네이버 로그인 창에서 로그인을 완료해주세요...';
+              this.naverAuthStatusText.style.color = '#38bdf8';
+            }
+          } else if (sData.status === 'verifying') {
+            if (this.naverAuthStatusText) {
+              this.naverAuthStatusText.textContent = '치지직 로그인 세션을 확인하는 중...';
+              this.naverAuthStatusText.style.color = 'var(--accent-color)';
+            }
+          } else if (sData.status === 'done') {
+            clearInterval(this.naverLoginPollInterval);
+            this.naverLoginPollInterval = null;
+            this.showToast(sData.message || '네이버 로그인 완료! 이제 19세 방송 시청이 가능합니다.', 'success');
+            await this.checkLoginStatus(true);
+            this.retryAdultBlockedSlots(opts.autoReconnectSlot);
+            if (opts.onSuccess && typeof opts.onSuccess === 'function') {
+              opts.onSuccess(sData);
+            }
+          } else if (sData.status === 'error') {
+            clearInterval(this.naverLoginPollInterval);
+            this.naverLoginPollInterval = null;
+            this.showToast(sData.error || '네이버 로그인이 취소되었거나 실패했습니다.', 'error');
+            await this.checkLoginStatus(true);
+          }
+        } catch (pollErr) {
+          console.warn('Naver login status poll error:', pollErr);
+        }
+      }, 1200);
+    } catch (e) {
+      this.showToast('네이버 로그인 요청 실패', 'error');
+    }
+  }
+
+  async loginWithNaverCookies() {
+    if (window.__IS_STATIC_WEB__) return;
+    if (!this.naverSessionCookieInput) return;
+    const cookies = this.naverSessionCookieInput.value.trim();
+    if (!cookies) {
+      this.showToast('NID_AUT / NID_SES 쿠키 문자열을 입력해주세요.', 'error');
+      return;
+    }
+    const persist = this.naverPersistLoginChk ? Boolean(this.naverPersistLoginChk.checked) : true;
+    this.showToast('네이버 쿠키 로그인 세션을 확인하는 중...', 'info');
+
+    try {
+      const res = await fetch('/api/user/naver-login-cookies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cookies, persist })
+      });
+      const data = await res.json();
+      if (data.success) {
+        this.naverSessionCookieInput.value = '';
+        this.showToast(data.message || '쿠키 로그인 완료! 19세 방송 시청이 가능합니다.', 'success');
+        await this.checkLoginStatus(true);
+        this.retryAdultBlockedSlots();
+      } else {
+        this.showToast(data.error || '쿠키 로그인 실패', 'error');
+      }
+    } catch (err) {
+      this.showToast('쿠키 로그인 요청 오류', 'error');
+    }
+  }
+
+  async logoutNaverSession() {
+    if (window.__IS_STATIC_WEB__) return;
+    try {
+      const res = await fetch('/api/user/logout', { method: 'POST' });
+      const data = await res.json();
+      if (data.success) {
+        this.showToast(data.message || '로그아웃 완료: 로그인 세션이 모두 삭제되었습니다.', 'info');
+        await this.checkLoginStatus(true);
+      } else {
+        this.showToast(data.error || '로그아웃 실패', 'error');
+      }
+    } catch (err) {
+      this.showToast('로그아웃 처리 중 오류가 발생했습니다.', 'error');
+    }
+  }
+
+  retryAdultBlockedSlots(targetSlotIndex = null) {
+    if (!window.multiview || !Array.isArray(window.multiview.slots)) return;
+    const targets = new Set();
+    if (typeof targetSlotIndex === 'number' && targetSlotIndex >= 0) {
+      targets.add(targetSlotIndex);
+    }
+    window.multiview.slots.forEach((s, idx) => {
+      if (s && s.active && s.hasError && s.adultBlocked) {
+        targets.add(idx);
+      }
+    });
+    targets.forEach((idx) => {
+      window.multiview.reconnectSlot(idx);
+    });
+  }
+
+  async checkLoginStatus(force = false) {
+    try {
+      const url = force ? '/api/user/status?force=true' : '/api/user/status';
+      const res = await fetch(url);
+      const data = await res.json();
+      this.isNaverLoggedIn = Boolean(data.isLogin);
+
       if (this.cookieStatusText) {
-        this.cookieStatusText.textContent = data.message || '보안 모드 활성화: 로그인 쿠키를 영구 저장하지 않습니다.';
+        this.cookieStatusText.textContent = data.isLogin
+          ? `네이버 로그인 연동됨${data.nickname ? ` (${data.nickname})` : ''} · 즐겨찾기 ${data.bookmarksCount || 0}개 관리 중`
+          : (data.message || '보안 모드 활성화: 로그인 쿠키를 영구 저장하지 않습니다.');
         this.cookieStatusText.style.color = 'var(--accent-color)';
+      }
+
+      if (this.naverAuthStatusText && !window.__IS_STATIC_WEB__) {
+        if (data.isLogin) {
+          const modeLabel = data.persistMode === 'memory'
+            ? '메모리 전용 (앱 종료 시 자동 삭제)'
+            : '로컬 PC 유지';
+          const nickText = data.nickname ? `${data.nickname} 계정 ` : '';
+          this.naverAuthStatusText.textContent = `${nickText}로그인됨 · 19세 방송 시청 가능`;
+          this.naverAuthStatusText.style.color = 'var(--accent-color)';
+          if (this.naverAuthStatusSub) {
+            this.naverAuthStatusSub.textContent = `세션 저장 방식: ${modeLabel} · 리방 후 19세 전환 시에도 자동 재접속됩니다.`;
+          }
+          if (this.naverAuthStatusBox) {
+            this.naverAuthStatusBox.style.background = 'rgba(0, 255, 163, 0.08)';
+            this.naverAuthStatusBox.style.borderColor = 'rgba(0, 255, 163, 0.3)';
+          }
+          if (this.naverAuthStatusIcon) {
+            this.naverAuthStatusIcon.style.background = 'rgba(0, 255, 163, 0.16)';
+            this.naverAuthStatusIcon.style.color = 'var(--accent-color)';
+          }
+          if (this.naverSessionLogoutBtn) {
+            this.naverSessionLogoutBtn.style.display = 'inline-flex';
+          }
+          if (this.naverPersistLoginChk && data.persistMode === 'memory') {
+            this.naverPersistLoginChk.checked = false;
+          }
+        } else {
+          this.naverAuthStatusText.textContent = data.expired
+            ? '로그인 세션 만료됨 (다시 로그인 필요)'
+            : '비로그인 상태 (일반 방송 시청 가능)';
+          this.naverAuthStatusText.style.color = data.expired ? 'var(--warning-color)' : 'var(--text-main)';
+          if (this.naverAuthStatusSub) {
+            this.naverAuthStatusSub.textContent = data.expired
+              ? '저장된 네이버 로그인 쿠키가 만료되었습니다. [네이버 로그인]을 다시 진행해주세요.'
+              : '19세 방송 시청이 필요할 때 위 [네이버 로그인] 버튼으로 연동할 수 있습니다.';
+          }
+          if (this.naverAuthStatusBox) {
+            this.naverAuthStatusBox.style.background = 'rgba(255, 255, 255, 0.03)';
+            this.naverAuthStatusBox.style.borderColor = 'var(--border-color)';
+          }
+          if (this.naverAuthStatusIcon) {
+            this.naverAuthStatusIcon.style.background = 'rgba(148, 163, 184, 0.14)';
+            this.naverAuthStatusIcon.style.color = 'var(--text-muted)';
+          }
+          if (this.naverSessionLogoutBtn) {
+            this.naverSessionLogoutBtn.style.display = 'none';
+          }
+        }
       }
     } catch (err) {
       console.error(err);
