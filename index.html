@@ -20,28 +20,29 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="theme-color" content="#0b0e14">
+  <meta name="theme-color" content="#0C0F16">
   <title>더치지직 (The Chzzk) - 멀티뷰잉 & 레코더</title>
-  <link rel="icon" type="image/x-icon" href="./static/favicon.ico">
-  <link rel="apple-touch-icon" href="./static/img/favicon.png">
+  <link rel="icon" type="image/svg+xml" href="./static/img/favicon.svg?v=1.8.0">
+  <link rel="icon" type="image/x-icon" href="./static/favicon.ico?v=1.8.0">
+  <link rel="apple-touch-icon" sizes="180x180" href="./static/img/apple-touch-icon.png?v=1.8.0">
   <link rel="manifest" href="./static/manifest.json">
   <link rel="preconnect" href="https://www.youtube.com">
   <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="preconnect" href="https://yt3.ggpht.com">
   <link rel="preconnect" href="https://yt3.googleusercontent.com">
-  <link rel="stylesheet" href="./static/css/style.css?v=1.6.2">
-  <link rel="stylesheet" href="./static/css/responsive.css?v=1.6.2">
-  <script src="./static/js/web_backend_polyfill.js?v=1.6.2"></script>
-  <script src="./static/js/hls.min.js?v=1.6.2"></script>
+  <link rel="stylesheet" href="./static/css/style.css?v=1.8.0">
+  <link rel="stylesheet" href="./static/css/responsive.css?v=1.8.0">
+  <script src="./static/js/web_backend_polyfill.js?v=1.8.0"></script>
+  <script src="./static/js/hls.min.js?v=1.8.0"></script>
 </head>
 <body>
 
   <!-- Top Header Navigation -->
   <header>
     <div class="logo-area" onclick="window.app.switchTab('explore')">
-      <img class="logo-icon-img" src="./static/img/favicon.png" alt="더치지직" style="width: 28px; height: 28px; border-radius: 7px; box-shadow: 0 0 10px rgba(0, 255, 163, 0.45); object-fit: cover;">
+      <img class="logo-icon-img" src="./static/img/logo-symbol.svg?v=1.8.0" alt="더치지직">
       <div class="logo-title">
-        더치지직 <span style="font-size: 13px; color: var(--accent-color); font-weight: 700;">CHZZK</span>
+        더치지직 <span class="logo-wordmark-en">CHZZK</span>
       </div>
     </div>
 
@@ -93,7 +94,7 @@
     <!-- Header Actions (Active Recording Indicator & Master Volume Control) -->
     <div class="header-actions" style="position: relative;">
       <div id="headerRecordingIndicator" class="header-recording-pill" style="display: none;" onclick="window.recorderUI.toggleHeaderPopup(event)" title="현재 백그라운드 녹화 진행 중 (클릭 시 실시간 상태 확인 및 제어)">
-        <span class="live-dot-pulse" style="width: 8px; height: 8px; background: #ef4444; box-shadow: 0 0 8px #ef4444;"></span>
+        <span class="live-dot-pulse" style="width: 8px; height: 8px; background: #ff2a36; box-shadow: 0 0 8px #ff2a36;"></span>
         <span id="headerRecordingText">0개 녹화 중</span>
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-left: 2px;"><polyline points="6 9 12 15 18 9"/></svg>
       </div>
@@ -102,7 +103,7 @@
       <div id="headerRecordingPopup" class="header-recording-popup" style="display: none;">
         <div class="rec-popup-header">
           <div class="rec-popup-title">
-            <span class="live-dot-pulse" style="width: 8px; height: 8px; background: #ef4444; box-shadow: 0 0 8px #ef4444;"></span>
+            <span class="live-dot-pulse" style="width: 8px; height: 8px; background: #ff2a36; box-shadow: 0 0 8px #ff2a36;"></span>
             <span>실시간 녹화 진행 상태</span>
             <span class="badge" id="recPopupCountBadge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; font-size: 11px;">0</span>
           </div>
@@ -198,12 +199,22 @@
 
         <!-- Right Content Area -->
         <div class="explore-content" id="exploreContent">
+          <div class="mobile-ptr-bar" id="mobilePullToRefreshBar" aria-hidden="true">
+            <svg class="mobile-ptr-spinner" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+            <span id="mobilePtrText">당겨서 새로고침</span>
+          </div>
           <div class="explore-toolbar" id="exploreToolbar">
             <div class="search-group" style="flex: 1; max-width: none; display: flex; gap: 6px; align-items: center;">
+              <span class="mobile-search-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              </span>
               <input type="text" id="liveSearchInput" class="input-box" placeholder="스트리머명, 방송 제목, 게임/장르 검색..." style="flex: 1;">
               <button class="btn btn-secondary" id="searchOfflineChannelToggleBtn" style="display: flex; align-items: center; gap: 5px; white-space: nowrap; font-size: 12px; padding: 6px 10px;" title="오프라인 채널까지 포함하여 검색 (다시보기 및 클립 탐색)">
                 <svg id="searchOfflineIcon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="2" y1="12" x2="22" y2="12"></line><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"></path></svg>
                 <span id="searchOfflineText">오프라인 채널 검색</span>
+              </button>
+              <button type="button" class="btn mobile-explore-filter-btn" id="mobileExploreFilterSheetBtn" title="검색 및 보기 필터" onclick="window.app.openMobileHomeFilterSheet()">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
               </button>
             </div>
             <div id="exploreToolbarRight" style="display: flex; gap: 8px; align-items: center;">
@@ -292,6 +303,32 @@
             </div>
             <div class="lives-grid" id="livesGrid"></div>
           </div>
+        </div>
+      </div>
+
+      <!-- Mobile Home Filter Bottom Sheet -->
+      <div class="mv-mobile-sheet-backdrop" id="mobileHomeFilterBackdrop" onclick="window.app.closeMobileHomeFilterSheet()"></div>
+      <div class="mv-mobile-sheet" id="mobileHomeFilterSheet" aria-hidden="true">
+        <div class="mv-mobile-sheet-handle"></div>
+        <div class="mv-mobile-sheet-header">
+          <span class="mv-mobile-sheet-title">홈 필터</span>
+          <button type="button" class="mv-mobile-sheet-close-btn" onclick="window.app.closeMobileHomeFilterSheet()">닫기</button>
+        </div>
+        <div class="mv-mobile-sheet-body">
+          <label class="mob-filter-row">
+            <div class="mob-filter-row-text">
+              <div class="mob-filter-row-title">오프라인 채널 포함 검색</div>
+              <div class="mob-filter-row-desc">검색어 입력 시 오프라인 채널과 다시보기/클립을 함께 찾습니다.</div>
+            </div>
+            <span class="mv-edit-switch mob-sheet-switch">
+              <input type="checkbox" id="mobileOfflineSearchSwitch" onchange="window.app.toggleOfflineChannelSearch(this.checked)">
+              <span class="mv-switch-track"><span class="mv-switch-thumb"></span></span>
+            </span>
+          </label>
+          <button type="button" class="mob-filter-action-btn" onclick="window.app.refreshHomeFromSheet()">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+            <span>실시간 방송 새로고침</span>
+          </button>
         </div>
       </div>
     </section>
@@ -595,6 +632,37 @@
     <!-- 3. Multi-Viewing Tab -->
     <section class="tab-pane" id="multiview-tab">
       <div class="multiview-container">
+        <!-- Mobile-only 1-row slim toolbar (~44px) -->
+        <div class="mv-mobile-toolbar" id="mvMobileToolbar">
+          <button type="button" class="mv-mob-btn mv-mob-preset-btn" id="mvMobilePresetBtn" onclick="window.multiview.openMobilePresetSheet()" title="레이아웃 프리셋">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+            <span id="mvMobilePresetLabel">상하 분할</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="mv-mob-toolbar-right">
+            <button type="button" class="mv-mob-btn mv-mob-audio-btn" id="mvMobileAudioBtn" onclick="window.multiview.openMobileAudioSheet()" title="오디오 믹서">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span>활성 <strong id="mvMobileActiveAudioCount">0</strong></span>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button type="button" class="mv-mob-icon-btn" id="mvMobileMuteAllBtn" onclick="window.multiview.muteAll()" title="전체 음소거">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+            </button>
+            <button type="button" class="mv-mob-icon-btn" id="mvMobileLockBtn" onclick="window.multiview.setMobileTouchLock(true)" title="터치 잠금">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </button>
+            <button type="button" class="mv-mob-add-btn" id="mvMobileAddBtn" onclick="window.multiview.addNewSlot()" title="슬롯 추가">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              <span>추가</span>
+            </button>
+          </div>
+        </div>
+
+        <button type="button" class="mv-landscape-reveal-btn" id="mvLandscapeRevealBtn" onclick="window.multiview.revealLandscapeControlsTemporarily()" title="컨트롤 표시">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          <span>메뉴</span>
+        </button>
+
         <div class="multiview-toolbar" id="multiviewToolbar">
           <!-- Left Zone: Slot Add / Clear -->
           <div class="mv-toolbar-left" id="mvToolbarLeft">
@@ -712,8 +780,101 @@
           <div class="players-grid dynamic-grid" id="playersGrid"></div>
         </div>
 
-        <!-- Mobile Bottom Slot Actions Bar (Moved here dynamically on mobile) -->
+        <!-- Mobile Bottom Slot Actions Bar (Kept unused/hidden on mobile after diet overhaul) -->
         <div class="mv-mobile-bottom-bar" id="mvMobileBottomBar" style="display: none;"></div>
+      </div>
+
+      <!-- Mobile Multiview Bottom Sheets Backdrop -->
+      <div class="mv-mobile-sheet-backdrop" id="mvMobileSheetBackdrop" onclick="window.multiview.closeMobileSheets()"></div>
+
+      <!-- 1. Mobile Layout Preset Bottom Sheet -->
+      <div class="mv-mobile-sheet" id="mvMobilePresetSheet" aria-hidden="true">
+        <div class="mv-mobile-sheet-handle"></div>
+        <div class="mv-mobile-sheet-header">
+          <span class="mv-mobile-sheet-title">레이아웃 프리셋</span>
+          <button type="button" class="mv-mobile-sheet-close-btn" onclick="window.multiview.closeMobileSheets()">닫기</button>
+        </div>
+        <div class="mv-mobile-sheet-body mv-mob-preset-grid">
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="split_50" onclick="window.multiview.applyMobilePreset('split_50')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="8" rx="1.5"/><rect x="3" y="13" width="18" height="8" rx="1.5"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong>상하 분할 (1:1)</strong>
+              <span>2분할 균등 · 경계선 드래그 조절</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="split_65" onclick="window.multiview.applyMobilePreset('split_65')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="11.5" rx="1.5"/><rect x="3" y="16.5" width="18" height="4.5" rx="1.5"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong>상단 메인 (65:35)</strong>
+              <span>메인 크게 보기 · 경계선 드래그 조절</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="main1_sub2" onclick="window.multiview.applyMobilePreset('main1_sub2')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="10" rx="1.5"/><rect x="3" y="15" width="8" height="6" rx="1.5"/><rect x="13" y="15" width="8" height="6" rx="1.5"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong>1메인 + 하단 2열</strong>
+              <span>상단 메인 1개 + 아래 2열 배치</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="grid_2x2" onclick="window.multiview.applyMobilePreset('grid_2x2')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong>2x2 4분할</strong>
+              <span>모두 동일한 2열 격자 배치</span>
+            </div>
+          </button>
+          <div class="mv-menu-divider" style="margin: 6px 0;"></div>
+          <button type="button" class="mv-mob-danger-btn" onclick="window.multiview.closeMobileSheets(); window.multiview.clearAllSlots();">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+            <span>전체 비우기</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. Mobile Audio Mixer Bottom Sheet -->
+      <div class="mv-mobile-sheet mv-mob-audio-sheet" id="mvMobileAudioSheet" aria-hidden="true">
+        <div class="mv-mobile-sheet-handle"></div>
+        <div class="mv-mobile-sheet-header">
+          <span class="mv-mobile-sheet-title">오디오 믹서</span>
+          <button type="button" class="mv-mob-mute-all-pill" onclick="window.multiview.muteAll()">전체 음소거</button>
+        </div>
+        <div class="mv-mobile-sheet-body">
+          <div class="mv-mob-mixer-list" id="mvMobileMixerSlotList"></div>
+          <div class="mv-mob-master-row">
+            <div class="mv-mob-master-item">
+              <span class="mv-mob-platform-pill is-chzzk">CHZZK</span>
+              <input type="range" min="0" max="1" step="0.02" value="1" class="mv-mob-slider is-chzzk" id="mvMobileMasterChzzkSlider">
+              <span class="mv-mob-slider-pct" id="mvMobileMasterChzzkPct">100%</span>
+            </div>
+            <div class="mv-mob-master-item">
+              <span class="mv-mob-platform-pill is-youtube">YT</span>
+              <input type="range" min="0" max="1" step="0.02" value="1" class="mv-mob-slider is-youtube" id="mvMobileMasterYtSlider">
+              <span class="mv-mob-slider-pct" id="mvMobileMasterYtPct">100%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. Mobile Per-Slot Action Sheet (⋮) -->
+      <div class="mv-mobile-sheet" id="mvMobileSlotActionSheet" aria-hidden="true">
+        <div class="mv-mobile-sheet-handle"></div>
+        <div class="mv-mobile-sheet-header">
+          <span class="mv-mobile-sheet-title" id="mvMobileActionSheetTitle">슬롯 설정</span>
+          <button type="button" class="mv-mobile-sheet-close-btn" onclick="window.multiview.closeMobileSheets()">닫기</button>
+        </div>
+        <div class="mv-mobile-sheet-body" id="mvMobileActionSheetBody"></div>
+      </div>
+
+      <!-- 4. Mobile Touch Lock Overlay (1s long-press to unlock) -->
+      <div class="mv-mobile-touch-lock-overlay" id="mvMobileTouchLockOverlay" aria-hidden="true">
+        <button type="button" class="mv-mob-unlock-btn" id="mvMobileUnlockBtn" title="1초 길게 눌러 잠금 해제">
+          <svg class="mv-unlock-ring" width="56" height="56" viewBox="0 0 56 56">
+            <circle class="mv-unlock-ring-bg" cx="28" cy="28" r="24"/>
+            <circle class="mv-unlock-ring-fg" id="mvUnlockProgressCircle" cx="28" cy="28" r="24"/>
+          </svg>
+          <svg class="mv-unlock-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span class="mv-unlock-hint">1초 길게</span>
+        </button>
       </div>
     </section>
 
@@ -1402,7 +1563,7 @@
               <span>프로그램 업데이트 (GitHub 연동)</span>
             </div>
             <div style="display: flex; gap: 6px; align-items: center;">
-              <span id="updateCurrentVerBadge" style="font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">v1.3.2</span>
+              <span id="updateCurrentVerBadge" style="font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">v1.7.0</span>
               <button class="btn btn-sm btn-secondary" id="checkUpdateBtn" onclick="window.app.checkSystemUpdate(true)">
                 업데이트 확인
               </button>
@@ -1448,9 +1609,18 @@
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
             <span>프로그램 정보</span>
           </div>
+          <div class="brand-about-header">
+            <div class="brand-about-badge">
+              <img src="./static/img/logo-symbol.svg?v=1.8.0" alt="더치지직" class="brand-about-logo">
+            </div>
+            <div class="brand-about-meta">
+              <div class="brand-about-title">더치지직 <span class="logo-wordmark-en">CHZZK</span></div>
+              <div class="brand-about-sub">MULTIVIEW &amp; RECORDER</div>
+            </div>
+          </div>
           <div style="font-size: 13px; line-height: 1.8; color: var(--text-muted);">
             <div><strong>프로그램명:</strong> 더치지직 (The Chzzk Multi Studio & Recorder)</div>
-            <div><strong>현재 버전:</strong> <span id="infoVersionText">v1.3.2</span></div>
+            <div><strong>현재 버전:</strong> <span id="infoVersionText">v1.7.0</span></div>
             <div><strong>GitHub 저장소:</strong> <a href="https://github.com/BooDLEi/TheChzzk" target="_blank" style="color: #38bdf8; text-decoration: underline;">https://github.com/BooDLEi/TheChzzk.git</a></div>
             <div><strong>플랫폼:</strong> 네이버 치지직 & 유튜브 무광고 멀티뷰 통합 스튜디오</div>
             <div><strong>엔진:</strong> FastAPI + PyWebView + HLS.js + yt-dlp + FFmpeg Concat Remux</div>
@@ -1729,13 +1899,13 @@
   <div id="liveNotificationContainer" class="live-notification-container"></div>
 
   <!-- Scripts -->
-  <script src="./static/js/multiview.js?v=1.6.2"></script>
-  <script src="./static/js/mobile_shortform.js?v=1.6.2"></script>
-  <script src="./static/js/channel_ui.js?v=1.6.2"></script>
-  <script src="./static/js/clips_ui.js?v=1.6.2"></script>
-  <script src="./static/js/recorder_ui.js?v=1.6.2"></script>
-  <script src="./static/js/editor_ui.js?v=1.6.2"></script>
-  <script src="./static/js/youtube_ui.js?v=1.6.2"></script>
-  <script src="./static/js/app.js?v=1.6.2"></script>
+  <script src="./static/js/multiview.js?v=1.8.0"></script>
+  <script src="./static/js/mobile_shortform.js?v=1.8.0"></script>
+  <script src="./static/js/channel_ui.js?v=1.8.0"></script>
+  <script src="./static/js/clips_ui.js?v=1.8.0"></script>
+  <script src="./static/js/recorder_ui.js?v=1.8.0"></script>
+  <script src="./static/js/editor_ui.js?v=1.8.0"></script>
+  <script src="./static/js/youtube_ui.js?v=1.8.0"></script>
+  <script src="./static/js/app.js?v=1.8.0"></script>
 </body>
 </html>

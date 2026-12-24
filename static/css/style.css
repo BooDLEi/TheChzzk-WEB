@@ -3,6 +3,11 @@
    ============================================================ */
 
 :root {
+  --brand-green: #00ffa3;
+  --brand-rec-red: #ff2a36;
+  --brand-dark-bg: #0c0f16;
+  --brand-white: #ffffff;
+
   --bg-primary: #0e1117;
   --bg-secondary: #161b22;
   --bg-card: #1c212c;
@@ -3655,12 +3660,82 @@ body.is-slot-resizing iframe {
   box-shadow: 0 0 8px rgba(0, 255, 163, 0.3);
 }
 
-/* ================= Logo Neon Icon ================= */
+/* ================= Logo Neon Icon & Brand About ================= */
 .logo-icon-img {
-  width: 22px;
-  height: 22px;
+  width: 30px;
+  height: 30px;
   object-fit: contain;
-  filter: drop-shadow(0 0 6px rgba(0, 255, 163, 0.6));
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 8px rgba(0, 255, 163, 0.35));
+  transition: transform 0.18s ease, filter 0.18s ease;
+}
+
+.logo-area:hover .logo-icon-img {
+  transform: scale(1.06);
+  filter: drop-shadow(0 0 12px rgba(0, 255, 163, 0.55));
+}
+
+.logo-wordmark-en {
+  font-size: 13px;
+  color: var(--brand-green);
+  font-weight: 800;
+  letter-spacing: 0.4px;
+}
+
+.brand-about-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: rgba(12, 15, 22, 0.72);
+  border: 1px solid rgba(0, 255, 163, 0.22);
+  border-radius: var(--radius-md);
+}
+
+.brand-about-badge {
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  background: var(--brand-dark-bg);
+  border: 1px solid rgba(0, 255, 163, 0.32);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45), 0 0 14px rgba(0, 255, 163, 0.14);
+}
+
+.brand-about-logo {
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+}
+
+.brand-about-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.brand-about-title {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--brand-white);
+  letter-spacing: -0.4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.brand-about-sub {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 1.1px;
+  color: var(--text-muted);
+  white-space: nowrap;
 }
 
 /* ================= Chat Emoticons ================= */
@@ -7273,7 +7348,21 @@ body.is-slot-resizing iframe {
 .mobile-vault-header,
 .mobile-explore-filter-row,
 .mobile-home-bookmarks-section,
-.mv-mobile-bottom-bar {
+.mv-mobile-bottom-bar,
+.mv-mobile-toolbar,
+.mv-mobile-sheet-backdrop,
+.mv-mobile-sheet,
+.mv-mobile-touch-lock-overlay,
+.mv-landscape-reveal-btn,
+.slot-mobile-header,
+.mv-mobile-split-divider,
+.mobile-ptr-bar,
+.mobile-search-icon,
+.mobile-explore-filter-btn,
+.card-badge-live-viewers,
+.card-channel-cat-mobile,
+.btn-mv-quick-add,
+.cat-chip-divider {
   display: none;
 }
 

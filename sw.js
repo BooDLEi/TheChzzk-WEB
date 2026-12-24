@@ -1,5 +1,5 @@
 // 더치지직 (The Chzzk) Universal Web / PWA Service Worker
-const CACHE_NAME = 'thechzzk-web-v1.3';
+const CACHE_NAME = 'thechzzk-web-v1.8';
 const SHELL_ASSETS = [
   './index.html',
   './manifest.json',
@@ -8,6 +8,10 @@ const SHELL_ASSETS = [
   './static/js/chzzk_engine.js',
   './static/js/chzzk_client_api.js',
   './static/js/mobile_controller.js',
+  './static/img/logo-symbol.svg',
+  './static/img/favicon.svg',
+  './static/img/icon-192.png',
+  './static/img/icon-512.png',
   './static/img/favicon.png'
 ];
 

@@ -115,6 +115,7 @@ class ChzzkApp {
     this.initMasterVolume();
     this.setupNavTabsDragScroll();
     this.initLiveNotificationWatcher();
+    this.initMobilePullToRefresh();
     this.loadInitialData();
   }
 
@@ -606,7 +607,7 @@ class ChzzkApp {
     document.documentElement.classList.toggle('is-mobile-ui', isMobile);
     document.documentElement.classList.toggle('is-mobile-shortform', isShortformMobile);
 
-    // 1. Explore layout: move category strip + bookmark filter + icon refresh below search bar on mobile
+    // 1. Explore layout: move category strip below search bar on mobile (bookmark chip integrated into category strip)
     const exploreLayout = document.getElementById('exploreLayout');
     const catSidebar = document.getElementById('exploreCategorySidebar');
     const mobileFilterRow = document.getElementById('mobileExploreFilterRow');
@@ -620,9 +621,6 @@ class ChzzkApp {
       if (isMobile) {
         if (catSidebar.parentElement !== mobileCatsSlot) {
           mobileCatsSlot.appendChild(catSidebar);
-        }
-        if (refreshBtn.parentElement !== mobileActions) {
-          mobileActions.appendChild(refreshBtn);
         }
         mobileFilterRow.style.display = 'flex';
         if (searchOffText) searchOffText.textContent = '오프라인';
@@ -638,25 +636,19 @@ class ChzzkApp {
         if (this.mobileHomeBookmarksSection) {
           this.mobileHomeBookmarksSection.style.display = 'none';
         }
+        this.closeMobileHomeFilterSheet();
       }
     }
 
-    // 2. Multiview toolbar: keep layout modes at top, move slot add/remove/clear to bottom bar on mobile
+    // 2. Multiview toolbar: keep #mvSlotActionsGroup on desktop; mobile uses slim 1-row #mvMobileToolbar (no bottom action bar)
     const mvSlotGroup = document.getElementById('mvSlotActionsGroup');
     const mvToolbarLeft = document.getElementById('mvToolbarLeft');
     const mvMobileBottom = document.getElementById('mvMobileBottomBar');
     if (mvSlotGroup && mvToolbarLeft && mvMobileBottom) {
-      if (isMobile) {
-        if (mvSlotGroup.parentElement !== mvMobileBottom) {
-          mvMobileBottom.appendChild(mvSlotGroup);
-        }
-        mvMobileBottom.style.display = 'flex';
-      } else {
-        if (mvSlotGroup.parentElement !== mvToolbarLeft) {
-          mvToolbarLeft.insertBefore(mvSlotGroup, mvToolbarLeft.firstChild);
-        }
-        mvMobileBottom.style.display = 'none';
+      if (mvSlotGroup.parentElement !== mvToolbarLeft) {
+        mvToolbarLeft.insertBefore(mvSlotGroup, mvToolbarLeft.firstChild);
       }
+      mvMobileBottom.style.display = 'none';
     }
 
     this.updateMobileVaultHeaderState(this.currentTab);
@@ -672,6 +664,7 @@ class ChzzkApp {
       } else {
         this.initLiveNotificationWatcher();
       }
+      this.renderCategoryChips();
       if (this.lives && this.lives.length > 0) this.filterAndRenderLives();
       if (this.bookmarks && this.bookmarks.length > 0) this.renderBookmarks();
       if (window.channelUI && typeof window.channelUI.updateNotifyButtonState === 'function') {
@@ -679,6 +672,9 @@ class ChzzkApp {
       }
     } else if (isMobile && this.homeBookmarkFilterActive && this.currentTab === 'explore') {
       this.renderMobileHomeBookmarks();
+    }
+    if (window.multiview && typeof window.multiview.syncMobileModeUI === 'function') {
+      window.multiview.syncMobileModeUI();
     }
     if (window.multiview && typeof window.multiview.updateGridLayout === 'function') {
       window.multiview.updateGridLayout();
@@ -864,10 +860,21 @@ class ChzzkApp {
     }
 
     const allChips = ['전체', ...merged];
+    const isMobile = this.isMobileUIMode();
+    const bmOnlineCount = (this.bookmarks || []).filter(b => b.isOnline).length;
+    const bmChipHtml = isMobile ? `
+      <button type="button" class="category-item cat-chip-bookmark ${this.homeBookmarkFilterActive ? 'active' : ''}" onclick="window.app.toggleHomeBookmarkFilter()">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="${this.homeBookmarkFilterActive ? 'currentColor' : 'currentColor'}" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+        <span class="category-name">즐겨찾기 ${bmOnlineCount}</span>
+      </button>
+      <span class="cat-chip-divider" aria-hidden="true"></span>
+    ` : '';
 
-    this.categoryChipsBar.innerHTML = allChips.map(cat => {
+    this.categoryChipsBar.innerHTML = bmChipHtml + allChips.map(cat => {
       const isAll = (cat === '전체');
-      const isActive = isAll ? !this.selectedCategory : (this.selectedCategory.toLowerCase() === cat.toLowerCase());
+      const isActive = isAll
+        ? (!this.selectedCategory && !(isMobile && this.homeBookmarkFilterActive))
+        : (this.selectedCategory.toLowerCase() === cat.toLowerCase() && !(isMobile && this.homeBookmarkFilterActive));
       const catVal = isAll ? '' : cat;
       const count = isAll ? this.lives.length : (categoryCounts[cat] || 0);
 
@@ -882,7 +889,12 @@ class ChzzkApp {
   }
 
   filterByCategory(category) {
-    if (this.selectedCategory.toLowerCase() === (category || '').toLowerCase()) {
+    if (this.homeBookmarkFilterActive) {
+      this.homeBookmarkFilterActive = false;
+      if (this.mobileHomeBookmarkFilterBtn) this.mobileHomeBookmarkFilterBtn.classList.remove('active');
+      if (this.mobileHomeBookmarksSection) this.mobileHomeBookmarksSection.style.display = 'none';
+      this.selectedCategory = category || '';
+    } else if (this.selectedCategory.toLowerCase() === (category || '').toLowerCase()) {
       this.selectedCategory = ''; // Toggle off
     } else {
       this.selectedCategory = category || '';
@@ -997,6 +1009,15 @@ class ChzzkApp {
       </button>
     `;
     const extraHtml = (!isMobile && opts.extraBeforeBookmarkHtml) ? opts.extraBeforeBookmarkHtml : '';
+    const isOnline = opts.isOnline !== false;
+    const inMv = isOnline && window.multiview && typeof window.multiview.isChannelInMultiview === 'function' && window.multiview.isChannelInMultiview(channelId);
+    const plusSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+    const checkSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    const quickMvBtnHtml = isOnline ? `
+      <button type="button" class="icon-btn-inline btn-mv-quick-add ${inMv ? 'in-multiview' : ''}" data-channel-id="${channelId}" onclick="event.stopPropagation(); window.app.toggleMultiviewQuickAdd('${channelId}')" title="${inMv ? '멀티뷰에서 제거' : '멀티뷰에 바로 담기'}">
+        ${inMv ? checkSvg : plusSvg}
+      </button>
+    ` : '';
     return `
       <div class="card-inline-actions">
         ${clipsAndNotifyHtml}
@@ -1006,6 +1027,7 @@ class ChzzkApp {
             <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>
           </svg>
         </button>
+        ${quickMvBtnHtml}
       </div>
     `;
   }
@@ -1035,6 +1057,7 @@ class ChzzkApp {
           <div class="card-badge-viewers">
             <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>${viewers}명</span>
           </div>
+          <div class="card-badge-live-viewers"><span class="live-dot-red"></span><span>${viewers}</span></div>
         </div>
         <div class="card-info">
           <img class="card-avatar" src="${avatar}" loading="lazy" decoding="async" alt="" onerror="this.onerror=null; this.src='./static/img/favicon.png';" onclick="event.stopPropagation(); window.app.openChannelPage('${item.channelId}')" title="스트리머 채널 방문" style="cursor: pointer;">
@@ -1042,9 +1065,9 @@ class ChzzkApp {
             <div class="card-title" onclick="window.app.handleCardClick('${item.channelId}')" oncontextmenu="event.preventDefault(); window.app.openInMultiviewBackground('${item.channelId}')" title="${titleEsc}" style="cursor: pointer;">${titleEsc}</div>
             <div class="card-channel-row">
               <div class="card-channel-name" onclick="event.stopPropagation(); window.app.openChannelPage('${item.channelId}')" title="스트리머 채널 방문" style="cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-                <span style="font-weight:700; color:#fff;">${nameEsc}</span>
+                <span style="font-weight:700; color:#fff;">${nameEsc}</span><span class="card-channel-cat-mobile"> · ${genre}</span>
               </div>
-              ${this.renderCardInlineActionsHtml(item.channelId, item.channelName, item.channelImageUrl, { isBookmarked, notifyEnabled })}
+              ${this.renderCardInlineActionsHtml(item.channelId, item.channelName, item.channelImageUrl, { isBookmarked, notifyEnabled, isOnline: true })}
             </div>
           </div>
         </div>
@@ -1162,7 +1185,135 @@ class ChzzkApp {
     if (window.multiview) {
       window.multiview.addStreamToFirstAvailableSlot(channelId);
       this.showToast('멀티뷰 슬롯에 방송을 추가했습니다. (현재 화면 유지)', 'info');
+      this.syncHomeMultiviewButtons();
     }
+  }
+
+  toggleMultiviewQuickAdd(channelId) {
+    if (!channelId || !window.multiview) return;
+    if (typeof window.multiview.toggleChannelInMultiview === 'function') {
+      const added = window.multiview.toggleChannelInMultiview(channelId);
+      this.showToast(
+        added ? '멀티뷰 슬롯에 방송을 담았습니다.' : '멀티뷰에서 방송을 제거했습니다.',
+        added ? 'success' : 'info'
+      );
+    } else {
+      window.multiview.addStreamToFirstAvailableSlot(channelId);
+    }
+    this.syncHomeMultiviewButtons();
+  }
+
+  syncHomeMultiviewButtons() {
+    if (!window.multiview || typeof window.multiview.isChannelInMultiview !== 'function') return;
+    const plusSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
+    const checkSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    document.querySelectorAll('.btn-mv-quick-add[data-channel-id]').forEach(btn => {
+      const chId = btn.dataset.channelId;
+      const inMv = window.multiview.isChannelInMultiview(chId);
+      btn.classList.toggle('in-multiview', inMv);
+      btn.title = inMv ? '멀티뷰에서 제거' : '멀티뷰에 바로 담기';
+      btn.innerHTML = inMv ? checkSvg : plusSvg;
+    });
+  }
+
+  openMobileHomeFilterSheet() {
+    const bd = document.getElementById('mobileHomeFilterBackdrop');
+    const sheet = document.getElementById('mobileHomeFilterSheet');
+    const sw = document.getElementById('mobileOfflineSearchSwitch');
+    if (sw) sw.checked = Boolean(this.offlineSearchMode);
+    if (bd) bd.classList.add('open');
+    if (sheet) {
+      sheet.classList.add('open');
+      sheet.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  closeMobileHomeFilterSheet() {
+    const bd = document.getElementById('mobileHomeFilterBackdrop');
+    const sheet = document.getElementById('mobileHomeFilterSheet');
+    if (bd) bd.classList.remove('open');
+    if (sheet) {
+      sheet.classList.remove('open');
+      sheet.setAttribute('aria-hidden', 'true');
+    }
+  }
+
+  async refreshHomeFromSheet() {
+    this.closeMobileHomeFilterSheet();
+    await Promise.all([this.fetchLives(), this.fetchBookmarks(), this.fetchFollowingLives()]);
+    this.showToast('방송 목록을 새로고침했습니다.', 'info');
+  }
+
+  initMobilePullToRefresh() {
+    const scroller = document.getElementById('explore-tab');
+    const bar = document.getElementById('mobilePullToRefreshBar');
+    const textEl = document.getElementById('mobilePtrText');
+    if (!scroller || !bar) return;
+
+    let startY = 0;
+    let pulling = false;
+    let pulledDist = 0;
+    let refreshing = false;
+
+    const resetBar = () => {
+      bar.style.height = '0px';
+      bar.classList.remove('is-ready', 'is-refreshing');
+      if (textEl) textEl.textContent = '당겨서 새로고침';
+    };
+
+    scroller.addEventListener('touchstart', (e) => {
+      if (refreshing || !this.isMobileUIMode() || this.currentTab !== 'explore') return;
+      if (!e.touches || e.touches.length !== 1) return;
+      if (scroller.scrollTop > 0) return;
+      if (e.target.closest('input, button, .category-list, .mv-mobile-sheet')) return;
+      startY = e.touches[0].clientY;
+      pulling = true;
+      pulledDist = 0;
+    }, { passive: true });
+
+    scroller.addEventListener('touchmove', (e) => {
+      if (!pulling || refreshing || !e.touches || e.touches.length !== 1) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy <= 0 || scroller.scrollTop > 0) {
+        if (pulledDist > 0) resetBar();
+        pulling = false;
+        pulledDist = 0;
+        return;
+      }
+      pulledDist = Math.min(84, dy * 0.52);
+      if (pulledDist > 6) {
+        bar.style.height = `${Math.round(pulledDist)}px`;
+        const isReady = pulledDist >= 54;
+        bar.classList.toggle('is-ready', isReady);
+        if (textEl) textEl.textContent = isReady ? '놓아서 새로고침' : '당겨서 새로고침';
+      }
+    }, { passive: true });
+
+    const onEnd = async () => {
+      if (!pulling) return;
+      pulling = false;
+      if (pulledDist >= 54 && !refreshing) {
+        refreshing = true;
+        bar.style.height = '44px';
+        bar.classList.remove('is-ready');
+        bar.classList.add('is-refreshing');
+        if (textEl) textEl.textContent = '새로고침 중...';
+        try {
+          await Promise.all([this.fetchLives(), this.fetchBookmarks(), this.fetchFollowingLives()]);
+        } finally {
+          setTimeout(() => {
+            refreshing = false;
+            resetBar();
+          }, 220);
+        }
+      } else {
+        resetBar();
+      }
+      pulledDist = 0;
+    };
+
+    scroller.addEventListener('touchend', onEnd, { passive: true });
+    scroller.addEventListener('touchcancel', onEnd, { passive: true });
   }
 
   goToChannelClips(channelId, channelName = '') {
@@ -1212,6 +1363,8 @@ class ChzzkApp {
         this.searchOfflineChannelToggleBtn.style.background = '';
       }
     }
+    const mobOffSw = document.getElementById('mobileOfflineSearchSwitch');
+    if (mobOffSw) mobOffSw.checked = Boolean(this.offlineSearchMode);
 
     if (this.offlineSearchMode) {
       const kw = this.searchKeyword || (this.liveSearchInput ? this.liveSearchInput.value.trim() : '');
@@ -1363,6 +1516,7 @@ class ChzzkApp {
 
     if (this.bookmarksBadge) this.bookmarksBadge.textContent = onlineCount;
     if (this.mobileHomeBookmarksCount) this.mobileHomeBookmarksCount.textContent = onlineCount;
+    if (this.isMobileUIMode()) this.renderCategoryChips();
     if (this.bookmarksSummaryDisplay) {
       this.bookmarksSummaryDisplay.textContent = `등록: ${total}명 (방송 중: ${onlineCount}명 / 오프라인: ${offlineCount}명)`;
     }
@@ -1427,7 +1581,7 @@ class ChzzkApp {
   renderBookmarkCardHtml(b, isOnline, followingIds) {
     const notifyEnabled = this.isChannelNotifyEnabled(b.channelId);
     const statusBadge = isOnline 
-      ? `<div class="card-badge-live">LIVE</div><div class="card-badge-category"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg><span class="card-cat-text">${escapeHtml(b.categoryValue || '방송')}</span></div><div class="card-badge-viewers"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>${Number(b.userCount || 0).toLocaleString()}명</span></div>`
+      ? `<div class="card-badge-live">LIVE</div><div class="card-badge-category"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="12" x2="10" y2="12"/><line x1="8" y1="10" x2="8" y2="14"/><line x1="15" y1="13" x2="15.01" y2="13"/><line x1="18" y1="11" x2="18.01" y2="11"/></svg><span class="card-cat-text">${escapeHtml(b.categoryValue || '방송')}</span></div><div class="card-badge-viewers"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>${Number(b.userCount || 0).toLocaleString()}명</span></div><div class="card-badge-live-viewers"><span class="live-dot-red"></span><span>${Number(b.userCount || 0).toLocaleString()}</span></div>`
       : `<div class="card-badge-offline">오프라인</div>`;
 
     const avatar = escapeHtml(b.channelImageUrl || './static/img/favicon.png');
@@ -1447,10 +1601,11 @@ class ChzzkApp {
             <div class="card-channel-row">
               <div class="card-channel-name" onclick="event.stopPropagation(); window.app.openChannelPage('${b.channelId}')" title="채널 방문" style="cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
                 <span style="font-weight:700; color:#fff;">${nameEsc}</span>
-                ${(isOnline && b.categoryValue) ? `<span style="font-size:11px; color:var(--accent-color); margin-left:4px;">${escapeHtml(b.categoryValue)}</span>` : ''}
+                ${(isOnline && b.categoryValue) ? `<span class="card-channel-cat-mobile"> · ${escapeHtml(b.categoryValue)}</span><span class="card-channel-cat-desktop" style="font-size:11px; color:var(--accent-color); margin-left:4px;">${escapeHtml(b.categoryValue)}</span>` : ''}
               </div>
               ${this.renderCardInlineActionsHtml(b.channelId, b.channelName, b.channelImageUrl, {
                 isBookmarked: true,
+                isOnline,
                 notifyEnabled,
                 bookmarkOnclick: `window.app.removeBookmark('${b.channelId}')`,
                 bookmarkTitle: '즐겨찾기 삭제'
@@ -1470,6 +1625,7 @@ class ChzzkApp {
     if (this.homeBookmarkFilterActive) {
       this.fetchBookmarks();
     }
+    this.renderCategoryChips();
     this.renderMobileHomeBookmarks();
     this.filterAndRenderLives();
   }
@@ -2065,7 +2221,7 @@ class ChzzkApp {
       const notifyEnabled = this.isChannelNotifyEnabled(chId);
 
       const statusBadge = isLive
-        ? `<div class="card-badge-live">LIVE</div><div class="card-badge-viewers"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>${Number((liveInfo && liveInfo.userCount) || 0).toLocaleString()}명</span></div>`
+        ? `<div class="card-badge-live">LIVE</div><div class="card-badge-viewers"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>${Number((liveInfo && liveInfo.userCount) || 0).toLocaleString()}명</span></div><div class="card-badge-live-viewers"><span class="live-dot-red"></span><span>${Number((liveInfo && liveInfo.userCount) || 0).toLocaleString()}</span></div>`
         : `<div class="card-badge-offline">오프라인</div>`;
 
       return `
@@ -2087,6 +2243,7 @@ class ChzzkApp {
                 </div>
                 ${this.renderCardInlineActionsHtml(chId, ch.channelName, ch.channelImageUrl, {
                   isBookmarked,
+                  isOnline: isLive,
                   notifyEnabled,
                   bookmarkOnclick: `window.app.toggleBookmark('${chId}')`,
                   extraBeforeBookmarkHtml: `

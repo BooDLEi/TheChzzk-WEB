@@ -55,6 +55,13 @@ class MultiViewManager {
     this.autoExpandDeadSpace = true;
     this.lastFocusedMainIndex = null;
 
+    // Mobile Multiview State (shared slot store & persistence with desktop)
+    this.mobilePreset = 'split_50'; // 'split_50' | 'split_65' | 'main1_sub2' | 'grid_2x2'
+    this.mobileSplitRatio = 50;     // 25..75 (%)
+    this.mobileTouchLocked = false;
+    this._landscapeControlsTimer = null;
+    this._mobileActionSheetSlot = null;
+
     // Dynamic Slots
     this.slotCount = 1;
     this.slots = [this.createEmptySlotState(0)];
@@ -81,11 +88,13 @@ class MultiViewManager {
     this.initElements();
     this.loadMultiviewState();
     this.bindEvents();
+    this.initMobileMultiviewControls();
     this.updateToolbarStateUI();
     this.updateGridLayout();
     this.renderSlots();
     this.updateBadge();
     this.updateAudioMixerBadge();
+    this.syncMobileModeUI();
 
     // Periodic live viewer count updater (every 30 seconds)
     this._viewerCountTimer = setInterval(() => {
@@ -507,6 +516,8 @@ class MultiViewManager {
         editMode: Boolean(this.editMode),
         activePreset: this.activePreset || 'equal',
         autoExpandDeadSpace: Boolean(this.autoExpandDeadSpace),
+        mobilePreset: this.mobilePreset || 'split_50',
+        mobileSplitRatio: Math.max(25, Math.min(75, Math.round(this.mobileSplitRatio || 50))),
         slotCount: this.slotCount,
         slots: this.slots.slice(0, this.slotCount).map(s => ({
           gx: typeof s.gx === 'number' ? s.gx : 0,
@@ -537,6 +548,10 @@ class MultiViewManager {
       this.editMode = Boolean(data.editMode);
       this.activePreset = ['equal', '1main', '2main', '3main', 'custom'].includes(data.activePreset) ? data.activePreset : 'equal';
       this.autoExpandDeadSpace = data.autoExpandDeadSpace !== undefined ? Boolean(data.autoExpandDeadSpace) : true;
+      this.mobilePreset = ['split_50', 'split_65', 'main1_sub2', 'grid_2x2'].includes(data.mobilePreset) ? data.mobilePreset : 'split_50';
+      if (typeof data.mobileSplitRatio === 'number' && isFinite(data.mobileSplitRatio)) {
+        this.mobileSplitRatio = Math.max(25, Math.min(75, Math.round(data.mobileSplitRatio)));
+      }
 
       const savedSlots = Array.isArray(data.slots) ? data.slots : [];
       const targetCount = Math.max(1, Math.min(12, parseInt(data.slotCount || savedSlots.length || 1, 10) || 1));
@@ -1027,20 +1042,67 @@ class MultiViewManager {
     this.tidySnapGrid(true);
   }
 
-  isMobilePortraitMode() {
-    const isPortrait = window.innerHeight > window.innerWidth;
-    const isMobile = (window.app && typeof window.app.isMobileUIMode === 'function')
+  isMobileUI() {
+    return (window.app && typeof window.app.isMobileUIMode === 'function')
       ? window.app.isMobileUIMode()
       : (document.documentElement.classList.contains('is-mobile-ui')
          || document.documentElement.classList.contains('is-android-apk')
          || window.innerWidth <= 960
          || (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches && window.innerWidth <= 1366));
-    return isMobile && isPortrait;
+  }
+
+  isMobilePortraitMode() {
+    return this.isMobileUI() && window.innerHeight > window.innerWidth;
+  }
+
+  isMobileLandscapeMode() {
+    return this.isMobileUI() && window.innerWidth > window.innerHeight;
+  }
+
+  getMobilePresetLabel(preset = this.mobilePreset) {
+    const map = {
+      split_50: '상하 분할',
+      split_65: '상단 메인',
+      main1_sub2: '1메인+2열',
+      grid_2x2: '2x2 4분할'
+    };
+    return map[preset] || '상하 분할';
+  }
+
+  syncMobileModeUI() {
+    const labelEl = document.getElementById('mvMobilePresetLabel');
+    if (labelEl) labelEl.textContent = this.getMobilePresetLabel(this.mobilePreset);
+
+    document.querySelectorAll('#mvMobilePresetSheet .mv-mob-preset-opt').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mobPreset === this.mobilePreset);
+    });
+
+    const inMvTab = window.app ? window.app.currentTab === 'multiview' : false;
+    const isLandMv = this.isMobileLandscapeMode() && inMvTab;
+    document.documentElement.classList.toggle('mv-landscape-immersive', isLandMv);
+    if (!isLandMv) {
+      document.documentElement.classList.remove('mv-landscape-controls-visible');
+      clearTimeout(this._landscapeControlsTimer);
+    }
+    this.syncMobileSplitDivider();
+  }
+
+  revealLandscapeControlsTemporarily() {
+    if (!document.documentElement.classList.contains('mv-landscape-immersive')) return;
+    document.documentElement.classList.add('mv-landscape-controls-visible');
+    clearTimeout(this._landscapeControlsTimer);
+    this._landscapeControlsTimer = setTimeout(() => {
+      document.documentElement.classList.remove('mv-landscape-controls-visible');
+    }, 3600);
   }
 
   applySlotLayoutStyles() {
     if (!this.playersGrid) return;
     const isPortrait = this.isMobilePortraitMode();
+    const isLandscapeMob = this.isMobileLandscapeMode();
+    const useTwoSlotSplit = isPortrait && this.slotCount === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
+    const useMain1Sub2 = isPortrait && this.slotCount >= 2 && (this.mobilePreset === 'main1_sub2' || (this.slotCount >= 3 && this.mobilePreset !== 'grid_2x2'));
+
     for (let i = 0; i < this.slotCount; i++) {
       const slot = this.slots[i];
       slot.index = i;
@@ -1057,15 +1119,23 @@ class MultiViewManager {
       slotEl.style.width = '';
       slotEl.style.height = '';
 
-      if (isPortrait) {
-        const hasMain = this.slots.some(s => s.isMain);
-        if (hasMain && this.slotCount > 1) {
-          slotEl.style.gridColumn = slot.isMain ? '1 / span 2' : 'auto';
+      if (useTwoSlotSplit) {
+        slotEl.style.gridColumn = '1';
+        slotEl.style.gridRow = i === 0 ? '1' : '3';
+      } else if (isPortrait) {
+        if (this.slotCount === 1) {
+          slotEl.style.gridColumn = '1';
+          slotEl.style.gridRow = '1';
+        } else if (useMain1Sub2 && i === 0) {
+          slotEl.style.gridColumn = '1 / span 2';
           slotEl.style.gridRow = 'auto';
         } else {
-          slotEl.style.gridColumn = '';
-          slotEl.style.gridRow = '';
+          slotEl.style.gridColumn = 'auto';
+          slotEl.style.gridRow = 'auto';
         }
+      } else if (isLandscapeMob) {
+        slotEl.style.gridColumn = 'auto';
+        slotEl.style.gridRow = 'auto';
       } else {
         const gx = Math.max(0, Math.min(this.GRID_COLS - this.MIN_GW, slot.gx || 0));
         const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS - gx, slot.gw || 6));
@@ -1077,6 +1147,7 @@ class MultiViewManager {
       }
       this.syncSlotVisualStates(i);
     }
+    this.syncMobileSplitDivider();
   }
 
   updateGridLayout() {
@@ -1085,18 +1156,54 @@ class MultiViewManager {
 
     const isPortrait = this.isMobilePortraitMode();
     if (isPortrait) {
-      const hasMain = this.slots.some(s => s.isMain);
-      this.playersGrid.className = `players-grid mode-snap-grid mode-mobile-portrait ${hasMain ? 'has-portrait-main' : ''} ${this.editMode ? 'edit-mode-active' : ''}`.trim();
+      const useTwoSlotSplit = count === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
+      const useMain1Sub2 = count >= 2 && (this.mobilePreset === 'main1_sub2' || (count >= 3 && this.mobilePreset !== 'grid_2x2'));
+      const ratio = Math.max(25, Math.min(75, Number(this.mobileSplitRatio) || 50));
+
+      this.playersGrid.className = `players-grid mode-snap-grid mode-mobile-portrait ${useTwoSlotSplit ? 'mode-mob-split' : ''} ${useMain1Sub2 ? 'has-portrait-main' : ''} ${this.mobilePreset === 'grid_2x2' ? 'mode-mob-grid2x2' : ''}`.trim();
       this.playersGrid.style.display = 'grid';
       this.playersGrid.style.position = 'relative';
       this.playersGrid.style.width = '100%';
-      this.playersGrid.style.height = 'auto';
       this.playersGrid.style.minWidth = '0';
       this.playersGrid.style.minHeight = '0';
-      this.playersGrid.style.gridTemplateColumns = (hasMain && count > 1) ? 'repeat(2, minmax(0, 1fr))' : 'minmax(0, 1fr)';
-      this.playersGrid.style.gridTemplateRows = 'auto';
+
+      if (count === 1) {
+        this.playersGrid.style.height = '100%';
+        this.playersGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+        this.playersGrid.style.gridTemplateRows = 'minmax(0, 1fr)';
+        this.playersGrid.style.gridAutoRows = '';
+        this.playersGrid.style.overflow = 'hidden';
+      } else if (useTwoSlotSplit) {
+        this.playersGrid.style.height = '100%';
+        this.playersGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
+        this.playersGrid.style.gridTemplateRows = `minmax(0, ${ratio}fr) 18px minmax(0, ${100 - ratio}fr)`;
+        this.playersGrid.style.gridAutoRows = '';
+        this.playersGrid.style.overflow = 'hidden';
+      } else {
+        this.playersGrid.style.height = 'auto';
+        this.playersGrid.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
+        this.playersGrid.style.gridTemplateRows = 'auto';
+        this.playersGrid.style.gridAutoRows = '';
+        this.playersGrid.style.overflow = 'visible';
+      }
+      this.applySlotLayoutStyles();
+      return;
+    }
+
+    if (this.isMobileLandscapeMode()) {
+      const cols = count <= 1 ? 1 : (count <= 4 ? 2 : 3);
+      const rows = Math.max(1, Math.ceil(count / cols));
+      this.playersGrid.className = 'players-grid mode-snap-grid mode-mobile-landscape';
+      this.playersGrid.style.display = 'grid';
+      this.playersGrid.style.position = 'relative';
+      this.playersGrid.style.width = '100%';
+      this.playersGrid.style.height = '100%';
+      this.playersGrid.style.minWidth = '0';
+      this.playersGrid.style.minHeight = '0';
+      this.playersGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+      this.playersGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
       this.playersGrid.style.gridAutoRows = '';
-      this.playersGrid.style.overflow = 'visible';
+      this.playersGrid.style.overflow = 'hidden';
       this.applySlotLayoutStyles();
       return;
     }
@@ -1316,6 +1423,7 @@ class MultiViewManager {
         slotEl.className = 'player-slot';
         slotEl.draggable = false;
         slotEl.innerHTML = `
+          <div class="slot-mobile-header"></div>
           <div class="slot-empty-wrapper" style="display: none; flex: 1; width: 100%; height: 100%;"></div>
           <div class="slot-video-area" style="display: none;">
             <div class="video-container" style="width: 100%; height: 100%; position: relative;">
@@ -1420,6 +1528,11 @@ class MultiViewManager {
       slotEl.id = `slot-${i}`;
       slotEl.classList.add('player-slot');
       slotEl.classList.toggle('active-stream', Boolean(slot.active));
+
+      const mobileHeader = slotEl.querySelector('.slot-mobile-header');
+      if (mobileHeader) {
+        mobileHeader.innerHTML = this.getMobileSlotHeaderHTML(slot);
+      }
 
       const emptyWrapper = slotEl.querySelector('.slot-empty-wrapper');
       const videoArea = slotEl.querySelector('.slot-video-area');
@@ -1988,7 +2101,7 @@ class MultiViewManager {
         gesturePhase = 'cancelled';
         return;
       }
-      if (e.target.closest('button, input, select, a, .slot-chat-messages, .slot-related-list, .slot-playlist-list, .resize-handle, .slot-chat-input-area, .slot-audio-pill-group')) {
+      if (e.target.closest('button, input, select, a, .slot-chat-messages, .slot-related-list, .slot-playlist-list, .resize-handle, .slot-chat-input-area, .slot-audio-pill-group, .mv-mobile-split-divider')) {
         return;
       }
       startX = e.touches[0].clientX;
@@ -4898,6 +5011,11 @@ class MultiViewManager {
       pinBtn.innerHTML = isMain ? ICONS.starFilled : ICONS.starOutline;
       pinBtn.title = isMain ? '메인 지정 해제' : '메인으로 지정';
     }
+    const mobPinBtn = slotEl.querySelector('.slot-mob-main-btn');
+    if (mobPinBtn) {
+      mobPinBtn.classList.toggle('active', isMain);
+      mobPinBtn.innerHTML = isMain ? ICONS.starFilled : ICONS.starOutline;
+    }
   }
 
   syncSlotVisualStates(slotIndex) {
@@ -4984,6 +5102,10 @@ class MultiViewManager {
     if (mixerBtn) {
       mixerBtn.classList.toggle('has-active-audio', activeAudioSlots.length > 0);
     }
+    const mobCountEl = document.getElementById('mvMobileActiveAudioCount');
+    const mobAudioBtn = document.getElementById('mvMobileAudioBtn');
+    if (mobCountEl) mobCountEl.textContent = String(activeAudioSlots.length);
+    if (mobAudioBtn) mobAudioBtn.classList.toggle('has-active-audio', activeAudioSlots.length > 0);
   }
 
   renderAudioMixerPopover(forceRebuild = true) {
@@ -5076,6 +5198,9 @@ class MultiViewManager {
     this.updateAudioMixerBadge();
     if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
       this.renderAudioMixerPopover(false);
+    }
+    if (document.getElementById('mvMobileAudioSheet')?.classList.contains('open')) {
+      this.renderMobileAudioSheet(false);
     }
     this.syncSlotVuBars(slotIndex);
   }
@@ -5209,6 +5334,20 @@ class MultiViewManager {
           pillGroup.innerHTML = this.buildAudioPillInnerHTML(slot);
         }
       }
+      const mobVolBtn = slotEl.querySelector(`#slot-mob-vol-${slotIndex}`);
+      if (mobVolBtn) {
+        mobVolBtn.classList.toggle('is-unmuted', !effMuted);
+        mobVolBtn.classList.toggle('is-muted', effMuted);
+        mobVolBtn.innerHTML = effMuted ? ICONS.volumeMute : `${ICONS.volumeUp}<span>${pct}%</span>`;
+      }
+    }
+
+    const mobSheetPct = document.getElementById(`mv-mob-mixer-pct-${slotIndex}`);
+    if (mobSheetPct) mobSheetPct.textContent = effMuted ? '0%' : `${pct}%`;
+    const mobSheetSlider = document.getElementById(`mv-mob-mixer-slider-${slotIndex}`);
+    if (mobSheetSlider && document.activeElement !== mobSheetSlider) {
+      mobSheetSlider.value = effMuted ? 0 : num;
+      mobSheetSlider.style.setProperty('--pct', `${effMuted ? 0 : pct}%`);
     }
 
     this.syncSlotVisualStates(slotIndex);
@@ -7251,10 +7390,15 @@ class MultiViewManager {
     this.hidePiP();
     this.updateAudioMixerBadge();
     this.startVuMeterLoop();
+    this.syncMobileModeUI();
+    this.updateGridLayout();
   }
 
   onLeaveMultiviewTab() {
     this.stopVuMeterLoop();
+    document.documentElement.classList.remove('mv-landscape-immersive', 'mv-landscape-controls-visible');
+    clearTimeout(this._landscapeControlsTimer);
+    this.closeMobileSheets();
     if (this._inShortformSuspend) {
       this.syncShortformPiP();
       return;
@@ -7548,6 +7692,11 @@ class MultiViewManager {
               el.innerHTML = `${ICONS.user} ${Number(data.userCount).toLocaleString()}명`;
               el.style.display = 'inline-flex';
             }
+            const mobEl = document.getElementById(`slot-mobile-viewers-${slot.index}`);
+            if (mobEl) {
+              mobEl.innerHTML = `${ICONS.user}<span>${Number(data.userCount).toLocaleString()}명</span>`;
+              mobEl.style.display = 'inline-flex';
+            }
           }
         } catch (_) {}
       }
@@ -7556,10 +7705,419 @@ class MultiViewManager {
     }
   }
 
+  // ================= Mobile Multiview UX (Slim Header, Divider, Sheets, Touch Lock) =================
+  isChannelInMultiview(channelId) {
+    if (!channelId) return false;
+    return this.slots.some(s => s && s.active && s.channelId === channelId);
+  }
+
+  toggleChannelInMultiview(channelId) {
+    if (!channelId) return false;
+    const existingIdx = this.slots.findIndex(s => s && s.active && s.channelId === channelId);
+    if (existingIdx !== -1) {
+      if (this.slotCount > 1) {
+        this.closeSlot(existingIdx);
+      } else {
+        this.resetSlotToEmpty(existingIdx);
+      }
+      return false;
+    }
+    this.addStreamToFirstAvailableSlot(channelId);
+    return true;
+  }
+
+  getMobileSlotHeaderHTML(slot) {
+    const i = slot.index;
+    const isMain = Boolean(slot.isMain);
+    if (!slot.active) {
+      return `
+        <div class="slot-mob-hdr-left">
+          <span class="slot-mob-ch-name is-empty">슬롯 ${i + 1} · 비어있음</span>
+        </div>
+        <div class="slot-mob-hdr-right" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">
+          <button type="button" class="slot-mob-btn slot-mob-main-btn ${isMain ? 'active' : ''}" onclick="window.multiview.promoteSlotToTopMain(${i})" title="상단 메인으로 승격">${isMain ? ICONS.starFilled : ICONS.starOutline}</button>
+          ${this.slotCount > 1 ? `<button type="button" class="slot-mob-btn" onclick="window.multiview.removeSpecificSlot(${i})" title="슬롯 제거">${ICONS.close}</button>` : ''}
+        </div>
+      `;
+    }
+
+    const isYT = slot.type === 'youtube';
+    const effMuted = this.isSlotEffectivelyMuted(slot);
+    const pct = Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100);
+    const isSolo = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === i);
+    const chLabel = escapeHtml(slot.channelName || slot.title || `슬롯 ${i + 1}`);
+    const chzzkSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4.09 12.63a1 1 0 0 0 .77 1.64H11l-1 7.73 8.91-10.63a1 1 0 0 0-.77-1.64H13l1-7.73z"/></svg>`;
+    const ytSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="#ef4444"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>`;
+    const platformHtml = isYT
+      ? `<span class="slot-mob-plat is-youtube">${ytSvg}</span><span class="slot-mob-ch-name">${chLabel}</span>`
+      : `<span class="slot-mob-plat-chip is-chzzk">${chzzkSvg}<span>치지직 · ${chLabel}</span></span>`;
+    const viewersHtml = (slot.type === 'live' && slot.userCount != null)
+      ? `<span class="slot-mob-viewers" id="slot-mobile-viewers-${i}">${ICONS.user}<span>${Number(slot.userCount).toLocaleString()}명</span></span>`
+      : `<span class="slot-mob-viewers" id="slot-mobile-viewers-${i}" style="display:none;"></span>`;
+    const moreSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+
+    return `
+      <div class="slot-mob-hdr-left">
+        ${platformHtml}
+        ${viewersHtml}
+      </div>
+      <div class="slot-mob-hdr-right" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">
+        <button type="button" class="slot-mob-btn slot-mob-main-btn ${isMain ? 'active' : ''}" onclick="window.multiview.promoteSlotToTopMain(${i})" title="상단 메인으로 승격">${isMain ? ICONS.starFilled : ICONS.starOutline}</button>
+        <button type="button" class="slot-mob-vol-btn ${effMuted ? 'is-muted' : 'is-unmuted'} ${isYT ? 'is-youtube' : 'is-chzzk'}" id="slot-mob-vol-${i}" onclick="window.multiview.openMobileAudioSheet(${i})" title="오디오 믹서 열기">
+          ${effMuted ? ICONS.volumeMute : `${ICONS.volumeUp}<span>${pct}%</span>`}
+        </button>
+        <button type="button" class="slot-mob-solo-btn ${isSolo ? 'is-solo-active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" id="slot-mob-solo-${i}" onclick="window.multiview.soloAudio(${i})" title="단독 듣기">S</button>
+        <button type="button" class="slot-mob-btn" onclick="window.multiview.openMobileSlotActionSheet(${i})" title="더보기">${moreSvg}</button>
+        <button type="button" class="slot-mob-btn" onclick="window.multiview.closeSlot(${i})" title="슬롯 닫기">${ICONS.close}</button>
+      </div>
+    `;
+  }
+
+  promoteSlotToTopMain(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot) return;
+    if (slotIndex !== 0) {
+      this.swapSlotPositions(slotIndex, 0);
+      this.slots[0].isMain = true;
+      this.lastFocusedMainIndex = 0;
+      this.syncSlotMainBadgeUI(0);
+      this.saveMultiviewState();
+      if (window.app) window.app.showToast('선택한 슬롯을 상단 메인으로 승격했습니다.', 'info');
+      return;
+    }
+    slot.isMain = !slot.isMain;
+    this.syncSlotMainBadgeUI(0);
+    this.saveMultiviewState();
+  }
+
+  syncMobileSplitDivider() {
+    if (!this.playersGrid) return;
+    const isPortrait = this.isMobilePortraitMode();
+    const shouldShow = isPortrait && this.slotCount === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
+    let div = document.getElementById('mvMobileSplitDivider');
+    if (!shouldShow) {
+      if (div) div.remove();
+      return;
+    }
+    if (!div) {
+      div = document.createElement('div');
+      div.id = 'mvMobileSplitDivider';
+      div.className = 'mv-mobile-split-divider';
+      div.innerHTML = '<span class="mv-divider-pill"></span>';
+      this.playersGrid.appendChild(div);
+      this.bindMobileSplitDividerDrag(div);
+    }
+  }
+
+  bindMobileSplitDividerDrag(div) {
+    let dragging = false;
+    const getClientY = (ev) => (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
+    const onMove = (ev) => {
+      if (!dragging || !this.playersGrid) return;
+      if (ev.cancelable) ev.preventDefault();
+      const rect = this.playersGrid.getBoundingClientRect();
+      if (rect.height < 120) return;
+      const pct = ((getClientY(ev) - rect.top) / rect.height) * 100;
+      const clamped = Math.max(25, Math.min(75, Math.round(pct)));
+      this.mobileSplitRatio = clamped;
+      this.playersGrid.style.gridTemplateRows = `minmax(0, ${clamped}fr) 18px minmax(0, ${100 - clamped}fr)`;
+    };
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      div.classList.remove('is-dragging');
+      document.removeEventListener('touchmove', onMove, { passive: false });
+      document.removeEventListener('touchend', onEnd);
+      document.removeEventListener('touchcancel', onEnd);
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onEnd);
+      this.saveMultiviewState();
+    };
+    const start = (ev) => {
+      if (ev.cancelable) ev.preventDefault();
+      ev.stopPropagation();
+      dragging = true;
+      div.classList.add('is-dragging');
+      document.addEventListener('touchmove', onMove, { passive: false });
+      document.addEventListener('touchend', onEnd);
+      document.addEventListener('touchcancel', onEnd);
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onEnd);
+    };
+    div.addEventListener('touchstart', start, { passive: false });
+    div.addEventListener('mousedown', start);
+  }
+
+  closeMobileSheets() {
+    const bd = document.getElementById('mvMobileSheetBackdrop');
+    if (bd) bd.classList.remove('open');
+    ['mvMobilePresetSheet', 'mvMobileAudioSheet', 'mvMobileSlotActionSheet'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) {
+        el.classList.remove('open');
+        el.setAttribute('aria-hidden', 'true');
+      }
+    });
+  }
+
+  _openMobileSheetById(id) {
+    this.closeMobileSheets();
+    const bd = document.getElementById('mvMobileSheetBackdrop');
+    const el = document.getElementById(id);
+    if (bd) bd.classList.add('open');
+    if (el) {
+      el.classList.add('open');
+      el.setAttribute('aria-hidden', 'false');
+    }
+  }
+
+  openMobilePresetSheet() {
+    this.syncMobileModeUI();
+    this._openMobileSheetById('mvMobilePresetSheet');
+  }
+
+  applyMobilePreset(preset) {
+    if (!['split_50', 'split_65', 'main1_sub2', 'grid_2x2'].includes(preset)) return;
+    this.mobilePreset = preset;
+    if (preset === 'split_50') this.mobileSplitRatio = 50;
+    else if (preset === 'split_65') this.mobileSplitRatio = 65;
+    this.closeMobileSheets();
+    this.syncMobileModeUI();
+    this.updateGridLayout();
+    this.saveMultiviewState();
+  }
+
+  openMobileAudioSheet() {
+    this.renderMobileAudioSheet(true);
+    this._openMobileSheetById('mvMobileAudioSheet');
+  }
+
+  renderMobileAudioSheet(forceRebuild = true) {
+    const listEl = document.getElementById('mvMobileMixerSlotList');
+    if (!listEl) return;
+
+    if (forceRebuild || !listEl.querySelector('input:active')) {
+      const openSlots = this.slots.slice(0, this.slotCount);
+      if (openSlots.length === 0) {
+        listEl.innerHTML = '<div class="mv-mixer-empty">열려 있는 슬롯이 없습니다.</div>';
+      } else {
+        listEl.innerHTML = openSlots.map((slot) => {
+          const i = slot.index;
+          const isYT = slot.type === 'youtube';
+          const effMuted = this.isSlotEffectivelyMuted(slot);
+          const vol = typeof slot.volume === 'number' ? slot.volume : 1.0;
+          const pct = effMuted ? 0 : Math.round(vol * 100);
+          const name = escapeHtml(slot.channelName || slot.title || (slot.active ? `슬롯 ${i + 1}` : `슬롯 ${i + 1} (비어있음)`));
+          const isSolo = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === i);
+          const disabledAttr = (!slot.active || (!slot.videoEl && !slot.iframeEl)) ? 'disabled' : '';
+          return `
+            <div class="mv-mob-mixer-row ${slot.active ? '' : 'is-inactive'}">
+              <span class="mv-mob-mixer-name" title="${name}">${name}</span>
+              <input type="range" min="0" max="1" step="0.02" value="${effMuted ? 0 : vol}"
+                     id="mv-mob-mixer-slider-${i}"
+                     class="mv-mob-slider ${isYT ? 'is-youtube' : 'is-chzzk'}"
+                     style="--pct: ${pct}%;"
+                     ${disabledAttr}
+                     oninput="this.style.setProperty('--pct', Math.round(this.value*100)+'%'); window.multiview.setVolume(${i}, this.value);"
+                     onchange="window.multiview.setVolume(${i}, this.value);">
+              <span class="mv-mob-slider-pct" id="mv-mob-mixer-pct-${i}">${pct}%</span>
+              <button type="button" class="mv-mob-solo-sq ${isSolo ? 'active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" ${disabledAttr} onclick="window.multiview.soloAudio(${i}); window.multiview.renderMobileAudioSheet(true);">S</button>
+            </div>
+          `;
+        }).join('');
+      }
+    }
+
+    // Sync Master Sliders
+    const cVol = window.app && typeof window.app.masterChzzkVolume === 'number' ? (window.app.masterChzzkMuted ? 0 : window.app.masterChzzkVolume) : 1;
+    const yVol = window.app && typeof window.app.masterYTVolume === 'number' ? (window.app.masterYTMuted ? 0 : window.app.masterYTVolume) : 1;
+    const cSlider = document.getElementById('mvMobileMasterChzzkSlider');
+    const ySlider = document.getElementById('mvMobileMasterYtSlider');
+    const cPctEl = document.getElementById('mvMobileMasterChzzkPct');
+    const yPctEl = document.getElementById('mvMobileMasterYtPct');
+    if (cSlider && document.activeElement !== cSlider) {
+      cSlider.value = cVol;
+      cSlider.style.setProperty('--pct', `${Math.round(cVol * 100)}%`);
+    }
+    if (ySlider && document.activeElement !== ySlider) {
+      ySlider.value = yVol;
+      ySlider.style.setProperty('--pct', `${Math.round(yVol * 100)}%`);
+    }
+    if (cPctEl) cPctEl.textContent = `${Math.round(cVol * 100)}%`;
+    if (yPctEl) yPctEl.textContent = `${Math.round(yVol * 100)}%`;
+  }
+
+  openMobileSlotActionSheet(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot) return;
+    this._mobileActionSheetSlot = slotIndex;
+    const titleEl = document.getElementById('mvMobileActionSheetTitle');
+    const bodyEl = document.getElementById('mvMobileActionSheetBody');
+    if (titleEl) titleEl.textContent = slot.channelName || slot.title || `슬롯 ${slotIndex + 1}`;
+    if (!bodyEl) return;
+
+    const isYT = slot.type === 'youtube';
+    const isLive = slot.type === 'live';
+    const qualHtml = (isLive || isYT) ? `
+      <div class="mv-mob-action-qual-row">
+        <span>화질 설정</span>
+        <select class="mv-mob-qual-select" onchange="window.multiview.${isYT ? 'changeYouTubeQuality' : 'changeQuality'}(${slotIndex}, this.value); window.multiview.closeMobileSheets();">
+          <option value="-1">자동</option>
+          <option value="1080">1080p</option>
+          <option value="720">720p</option>
+          <option value="480">480p</option>
+          <option value="360">360p</option>
+        </select>
+      </div>
+    ` : '';
+
+    bodyEl.innerHTML = `
+      <div class="mv-mob-action-grid">
+        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.reconnectSlot(${slotIndex});">
+          ${ICONS.refresh}<span>새로고침</span>
+        </button>
+        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.toggleSlotChat(${slotIndex});">
+          ${ICONS.chat}<span>채팅 켜기/끄기</span>
+        </button>
+        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${isYT ? 'toggleYouTubeSlot' : 'togglePlaySlot'}(${slotIndex});">
+          ${ICONS.pause}<span>재생/일시정지</span>
+        </button>
+        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${isYT ? 'rewindYouTubeSlot' : 'rewindSlot'}(${slotIndex}, 10);">
+          ${ICONS.rewind10}<span>10초 뒤로</span>
+        </button>
+        ${!isYT ? `
+          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.captureSlotScreenshot(${slotIndex});">
+            ${ICONS.camera}<span>화면 캡처</span>
+          </button>
+          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${slot.recordJobId ? 'stopRecordingSlot' : 'startRecordingSlot'}(${slotIndex});">
+            ${ICONS.recordDot}<span>${slot.recordJobId ? '원본 녹화 중지' : '원본 녹화'}</span>
+          </button>
+          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${slot.isScreenRecording ? 'stopScreenRecording' : 'startScreenRecording'}(${slotIndex});">
+            ${ICONS.screenRecord}<span>${slot.isScreenRecording ? '화면 녹화 중지' : '화면 녹화'}</span>
+          </button>
+        ` : ''}
+        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.toggleFullscreen(${slotIndex});">
+          ${ICONS.fullscreen}<span>전체화면</span>
+        </button>
+        <button type="button" class="mv-mob-action-item is-danger" onclick="window.multiview.closeMobileSheets(); window.multiview.closeSlot(${slotIndex});">
+          ${ICONS.close}<span>슬롯 제거</span>
+        </button>
+      </div>
+      ${qualHtml}
+    `;
+    this._openMobileSheetById('mvMobileSlotActionSheet');
+  }
+
+  setMobileTouchLock(locked) {
+    this.mobileTouchLocked = Boolean(locked);
+    const overlay = document.getElementById('mvMobileTouchLockOverlay');
+    if (overlay) {
+      overlay.classList.toggle('is-locked', this.mobileTouchLocked);
+      overlay.setAttribute('aria-hidden', this.mobileTouchLocked ? 'false' : 'true');
+    }
+    if (window.app) {
+      window.app.showToast(
+        this.mobileTouchLocked ? '터치 잠금 켜짐 (우하단 버튼을 1초 길게 눌러 해제)' : '터치 잠금이 해제되었습니다.',
+        'info'
+      );
+    }
+  }
+
+  initMobileMultiviewControls() {
+    // Master volume sliders inside mobile audio bottom sheet
+    const cSlider = document.getElementById('mvMobileMasterChzzkSlider');
+    const ySlider = document.getElementById('mvMobileMasterYtSlider');
+    if (cSlider) {
+      cSlider.addEventListener('input', (e) => {
+        const v = Math.max(0, Math.min(1, parseFloat(e.target.value) || 0));
+        cSlider.style.setProperty('--pct', `${Math.round(v * 100)}%`);
+        const p = document.getElementById('mvMobileMasterChzzkPct');
+        if (p) p.textContent = `${Math.round(v * 100)}%`;
+        if (window.app) {
+          window.app.masterChzzkVolume = v;
+          window.app.masterChzzkMuted = v <= 0;
+          window.app.masterVolume = v;
+          window.app.masterMuted = v <= 0;
+          if (typeof window.app.updateMasterVolumeUI === 'function') window.app.updateMasterVolumeUI();
+          if (typeof window.app.applyMasterVolumeToChzzk === 'function') window.app.applyMasterVolumeToChzzk();
+        }
+      });
+    }
+    if (ySlider) {
+      ySlider.addEventListener('input', (e) => {
+        const v = Math.max(0, Math.min(1, parseFloat(e.target.value) || 0));
+        ySlider.style.setProperty('--pct', `${Math.round(v * 100)}%`);
+        const p = document.getElementById('mvMobileMasterYtPct');
+        if (p) p.textContent = `${Math.round(v * 100)}%`;
+        if (window.app) {
+          window.app.masterYTVolume = v;
+          window.app.masterYTMuted = v <= 0;
+          if (typeof window.app.updateMasterVolumeUI === 'function') window.app.updateMasterVolumeUI();
+          if (typeof window.app.applyMasterVolumeToYT === 'function') window.app.applyMasterVolumeToYT();
+        }
+      });
+    }
+
+    // 1-second long-press to unlock touch lock
+    const unlockBtn = document.getElementById('mvMobileUnlockBtn');
+    const ring = document.getElementById('mvUnlockProgressCircle');
+    if (unlockBtn) {
+      let holdTimer = null;
+      const startHold = (e) => {
+        if (!this.mobileTouchLocked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        unlockBtn.classList.add('is-holding');
+        if (ring) {
+          ring.style.transition = 'stroke-dashoffset 1s linear';
+          ring.style.strokeDashoffset = '0';
+        }
+        holdTimer = setTimeout(() => {
+          holdTimer = null;
+          unlockBtn.classList.remove('is-holding');
+          if (ring) {
+            ring.style.transition = 'none';
+            ring.style.strokeDashoffset = '150.8';
+          }
+          this.setMobileTouchLock(false);
+        }, 1000);
+      };
+      const cancelHold = () => {
+        if (holdTimer) {
+          clearTimeout(holdTimer);
+          holdTimer = null;
+        }
+        unlockBtn.classList.remove('is-holding');
+        if (ring) {
+          ring.style.transition = 'none';
+          ring.style.strokeDashoffset = '150.8';
+        }
+      };
+      unlockBtn.addEventListener('touchstart', startHold, { passive: false });
+      unlockBtn.addEventListener('touchend', cancelHold);
+      unlockBtn.addEventListener('touchcancel', cancelHold);
+      unlockBtn.addEventListener('mousedown', startHold);
+      unlockBtn.addEventListener('mouseup', cancelHold);
+      unlockBtn.addEventListener('mouseleave', cancelHold);
+    }
+
+    // Tap in landscape immersive mode reveals controls temporarily
+    if (this.playersGrid) {
+      this.playersGrid.addEventListener('click', (e) => {
+        if (document.documentElement.classList.contains('mv-landscape-immersive') && !e.target.closest('button, input, select')) {
+          this.revealLandscapeControlsTemporarily();
+        }
+      });
+    }
+  }
+
   updateBadge() {
     const activeCount = this.slots.filter(s => s.active).length;
     if (this.multiviewBadge) {
       this.multiviewBadge.textContent = `${activeCount}/${this.slotCount}`;
+    }
+    if (window.app && typeof window.app.syncHomeMultiviewButtons === 'function') {
+      window.app.syncHomeMultiviewButtons();
     }
   }
 }
