@@ -50,15 +50,15 @@ window.buildChzzkHlsConfig = function buildChzzkHlsConfig(overrides = {}, isLive
   const customLoader = getChzzkNoStoreLoader();
   const defaults = isLive
     ? {
-        enableWorker: false,
+        enableWorker: true,
         progressive: false,
         fetchSetup,
         lowLatencyMode: true,
         startFragPrefetch: true,
-        backBufferLength: 20,
-        maxBufferLength: 16,
-        maxMaxBufferLength: 28,
-        maxBufferSize: 20 * 1000 * 1000,
+        backBufferLength: 15,
+        maxBufferLength: 14,
+        maxMaxBufferLength: 24,
+        maxBufferSize: 16 * 1000 * 1000,
         maxLiveSyncPlaybackRate: 1.0
       }
     : {
@@ -75,6 +75,132 @@ window.buildChzzkHlsConfig = function buildChzzkHlsConfig(overrides = {}, isLive
     defaults.loader = customLoader;
   }
   return Object.assign(defaults, overrides || {});
+};
+
+/**
+ * Probe browser EME key system support (Widevine / PlayReady) BEFORE passing to hls.js
+ * and fetch official Chzzk DRM license URL(s) for supported key systems only.
+ * Pitfall guard: Never include an unsupported keySystem in hls.js drmSystems, and use
+ * 'com.microsoft.playready' (matching hls.js 1.7.3 KeySystems.PLAYREADY & Chzzk KEYFORMAT).
+ */
+window.prepareChzzkDrmHlsOverrides = async function prepareChzzkDrmHlsOverrides(drmInfo) {
+  if (!drmInfo || !drmInfo.contentId) {
+    return { supported: false, reason: 'DRM 콘텐츠 정보가 부족합니다.' };
+  }
+  if (window.__IS_STATIC_WEB__) {
+    return { supported: false, reason: '웹버전에서는 보안상 앱 내 DRM 재생을 지원하지 않습니다.' };
+  }
+  if (typeof navigator === 'undefined' || typeof navigator.requestMediaKeySystemAccess !== 'function') {
+    return { supported: false, reason: '현재 환경에서는 앱 내 DRM 보안 모듈(EME)을 사용할 수 없습니다.' };
+  }
+
+  const typesRaw = String(drmInfo.drmTypes || 'Widevine,PlayReady').toLowerCase();
+  const allowWidevine = !typesRaw || typesRaw.includes('widevine');
+  const allowPlayReady = !typesRaw || typesRaw.includes('playready');
+
+  const candidates = [];
+
+  if (allowWidevine) {
+    const wvTests = [
+      { robustness: 'HW_SECURE_CRYPTO', securityLevel: 'HW' },
+      { robustness: 'SW_SECURE_CRYPTO', securityLevel: 'SW' }
+    ];
+    for (const t of wvTests) {
+      try {
+        await navigator.requestMediaKeySystemAccess('com.widevine.alpha', [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.640028"', robustness: t.robustness }],
+          audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: t.robustness }]
+        }]);
+        candidates.push({ keySystem: 'com.widevine.alpha', drmType: 'Widevine', securityLevel: t.securityLevel });
+        break;
+      } catch (_) {}
+    }
+  }
+
+  if (allowPlayReady) {
+    const prTests = [
+      { robustness: '3000', securityLevel: 'HW' },
+      { robustness: '', securityLevel: 'SW' }
+    ];
+    for (const t of prTests) {
+      try {
+        const videoCap = t.robustness
+          ? { contentType: 'video/mp4; codecs="avc1.640028"', robustness: t.robustness }
+          : { contentType: 'video/mp4; codecs="avc1.640028"' };
+        const audioCap = t.robustness
+          ? { contentType: 'audio/mp4; codecs="mp4a.40.2"', robustness: t.robustness }
+          : { contentType: 'audio/mp4; codecs="mp4a.40.2"' };
+        await navigator.requestMediaKeySystemAccess('com.microsoft.playready', [{
+          initDataTypes: ['cenc'],
+          videoCapabilities: [videoCap],
+          audioCapabilities: [audioCap]
+        }]);
+        candidates.push({ keySystem: 'com.microsoft.playready', drmType: 'PlayReady', securityLevel: t.securityLevel });
+        break;
+      } catch (_) {}
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { supported: false, reason: '이 환경에서 지원하는 DRM 보안 모듈(Widevine/PlayReady)을 찾을 수 없습니다.' };
+  }
+
+  const drmSystems = {};
+  let chosenDrmType = '';
+  let chosenSecLevel = '';
+  let lastErr = '';
+
+  for (const cand of candidates) {
+    const tryLevels = cand.securityLevel === 'HW' ? ['HW', 'SW'] : ['SW'];
+    for (const secLvl of tryLevels) {
+      try {
+        const res = await fetch('/api/drm/license-url', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content_type: drmInfo.contentType,
+            content_id: String(drmInfo.contentId),
+            drm_type: cand.drmType,
+            security_level: secLvl
+          })
+        });
+        const data = await res.json();
+        if (data && data.success && data.licenseUrl) {
+          const entry = { licenseUrl: data.licenseUrl };
+          if (data.certificationUrl) {
+            entry.serverCertificateUrl = data.certificationUrl;
+          }
+          drmSystems[cand.keySystem] = entry;
+          if (!chosenDrmType) {
+            chosenDrmType = cand.drmType;
+            chosenSecLevel = secLvl;
+          }
+          break;
+        }
+        lastErr = (data && data.error) || lastErr;
+      } catch (e) {
+        lastErr = e && e.message ? e.message : String(e);
+      }
+    }
+    if (Object.keys(drmSystems).length > 0) {
+      break;
+    }
+  }
+
+  if (Object.keys(drmSystems).length === 0) {
+    return { supported: false, reason: lastErr || 'DRM 보안 라이선스를 발급받지 못했습니다.' };
+  }
+
+  return {
+    supported: true,
+    drmType: chosenDrmType,
+    securityLevel: chosenSecLevel,
+    overrides: {
+      emeEnabled: true,
+      drmSystems
+    }
+  };
 };
 
 class ChzzkApp {
@@ -2530,7 +2656,7 @@ class ChzzkApp {
       targets.add(targetSlotIndex);
     }
     window.multiview.slots.forEach((s, idx) => {
-      if (s && s.active && s.hasError && s.adultBlocked) {
+      if (s && s.active && s.hasError && (s.adultBlocked || (s.paidBlocked && s.needsLogin))) {
         targets.add(idx);
       }
     });

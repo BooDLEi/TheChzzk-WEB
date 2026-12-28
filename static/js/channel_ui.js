@@ -62,6 +62,11 @@ class ChannelUI {
     this.vodModalSendToMultiviewBtn = document.getElementById('vodModalSendToMultiviewBtn');
     this.vodModalDownloadBtn = document.getElementById('vodModalDownloadBtn');
     this.vodModalCutBtn = document.getElementById('vodModalCutBtn');
+    this.vodModalErrorOverlay = document.getElementById('vodModalErrorOverlay');
+    this.vodModalErrorTitle = document.getElementById('vodModalErrorTitle');
+    this.vodModalErrorMsg = document.getElementById('vodModalErrorMsg');
+    this.vodModalLoginBtn = document.getElementById('vodModalLoginBtn');
+    this.vodModalOfficialBtn = document.getElementById('vodModalOfficialBtn');
   }
 
   bindEvents() {
@@ -317,7 +322,10 @@ class ChannelUI {
       if (data.success && data.isOnline) {
         // Stream is LIVE!
         this.channelLiveBadge.style.display = 'block';
-        this.channelLiveStatusText.textContent = `LIVE 생방송 중 (${(data.userCount || 0).toLocaleString()}명 시청)${data.adult ? ' · 19세 제한' : ''}`;
+        const tags = [];
+        if (data.adult) tags.push('19세 제한');
+        if (data.drm) tags.push('DRM');
+        this.channelLiveStatusText.textContent = `LIVE 생방송 중 (${(data.userCount || 0).toLocaleString()}명 시청)${tags.length ? ' · ' + tags.join(' / ') : ''}`;
         this.channelLiveStatusText.style.color = 'var(--danger-color)';
 
         this.channelMultiviewBtn.style.display = 'inline-flex';
@@ -325,16 +333,27 @@ class ChannelUI {
         this.channelLivePlayerTitle.textContent = data.title || '라이브 방송';
         this.channelLivePlayerUsers.textContent = `${(data.userCount || 0).toLocaleString()}명 시청 중`;
 
-        // Start HLS inline playback
+        // Start HLS inline playback (with DRM EME prep if required)
         const streamUrl = data.streamUrl || data.masterUrl;
         if (streamUrl) {
-          this.startLivePlayer(streamUrl);
+          let extraDrmOverrides = null;
+          if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+            const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+            if (!drmPrep || !drmPrep.supported) {
+              this.channelLivePlayerSection.style.display = 'none';
+              this.destroyLivePlayer();
+              return;
+            }
+            extraDrmOverrides = drmPrep.overrides;
+          }
+          this.startLivePlayer(streamUrl, extraDrmOverrides);
         }
-      } else if (data.isOnline && data.adultBlocked) {
-        // Live 19+ stream blocked due to missing login/adult verification
+      } else if (data.isOnline && (data.adultBlocked || data.paidBlocked || data.drmBlocked)) {
+        // Live stream online but blocked by 19+, paid product, or DRM
         this.channelLiveBadge.style.display = 'block';
-        this.channelLiveStatusText.textContent = `LIVE 생방송 중 · 19세 연령 제한 (${(data.userCount || 0).toLocaleString()}명 시청)`;
-        this.channelLiveStatusText.style.color = '#f87171';
+        const blockLabel = data.adultBlocked ? '19세 연령 제한' : (data.paidBlocked ? '유료(프라임) 콘텐츠' : 'DRM 보호 콘텐츠');
+        this.channelLiveStatusText.textContent = `LIVE 생방송 중 · ${blockLabel} (${(data.userCount || 0).toLocaleString()}명 시청)`;
+        this.channelLiveStatusText.style.color = data.adultBlocked ? '#f87171' : '#38bdf8';
         this.channelMultiviewBtn.style.display = 'inline-flex';
         this.channelLivePlayerSection.style.display = 'none';
         this.destroyLivePlayer();
@@ -352,7 +371,7 @@ class ChannelUI {
     }
   }
 
-  startLivePlayer(streamUrl) {
+  startLivePlayer(streamUrl, extraHlsOverrides = null) {
     this.destroyLivePlayer();
     if (window.multiview) window.multiview.hidePiP();
     const video = this.channelLiveVideo;
@@ -374,10 +393,20 @@ class ChannelUI {
         liveMaxLatencyDuration: 22.0,
         maxLiveSyncPlaybackRate: 1.0
       };
+      if (extraHlsOverrides && typeof extraHlsOverrides === 'object') {
+        Object.assign(overrides, extraHlsOverrides);
+      }
       const cfg = (typeof window.buildChzzkHlsConfig === 'function')
         ? window.buildChzzkHlsConfig(overrides, true)
         : Object.assign({ enableWorker: true, lowLatencyMode: true }, overrides);
       const hls = new Hls(cfg);
+      hls.on(Hls.Events.ERROR, (ev, errData) => {
+        if (this.hlsLivePlayer !== hls || !errData || !errData.fatal) return;
+        if (errData.type === Hls.ErrorTypes.KEY_SYSTEM_ERROR) {
+          this.channelLivePlayerSection.style.display = 'none';
+          this.destroyLivePlayer();
+        }
+      });
       hls.loadSource(streamUrl);
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -493,21 +522,107 @@ class ChannelUI {
     });
   }
 
+  showVodModalError({ title, message, officialUrl, showLogin, videoNo, videoTitle, durationText }) {
+    this.destroyVodHls();
+    if (this.vodModalVideo) {
+      this.vodModalVideo.pause();
+      this.vodModalVideo.style.display = 'none';
+    }
+    if (this.vodModalDownloadBtn) this.vodModalDownloadBtn.style.display = 'none';
+    if (this.vodModalCutBtn) this.vodModalCutBtn.style.display = 'none';
+    if (this.vodModalErrorTitle) this.vodModalErrorTitle.textContent = title || '재생할 수 없는 콘텐츠';
+    if (this.vodModalErrorMsg) this.vodModalErrorMsg.textContent = message || '콘텐츠를 재생할 수 없습니다.';
+    if (this.vodModalLoginBtn) {
+      if (showLogin && !window.__IS_STATIC_WEB__) {
+        this.vodModalLoginBtn.style.display = 'inline-flex';
+        this.vodModalLoginBtn.onclick = () => {
+          if (window.app && typeof window.app.startNaverSessionLogin === 'function') {
+            window.app.startNaverSessionLogin({
+              onSuccess: () => {
+                if (videoNo) this.playVod(videoNo, videoTitle, durationText);
+              }
+            });
+          }
+        };
+      } else {
+        this.vodModalLoginBtn.style.display = 'none';
+        this.vodModalLoginBtn.onclick = null;
+      }
+    }
+    if (this.vodModalOfficialBtn) {
+      if (officialUrl) {
+        this.vodModalOfficialBtn.style.display = 'inline-flex';
+        this.vodModalOfficialBtn.className = (showLogin && !window.__IS_STATIC_WEB__)
+          ? 'btn btn-sm btn-secondary'
+          : 'btn btn-sm btn-primary';
+        this.vodModalOfficialBtn.onclick = () => {
+          if (window.app && typeof window.app.openExternal === 'function') {
+            window.app.openExternal(officialUrl);
+          } else {
+            window.open(officialUrl, '_blank');
+          }
+        };
+      } else {
+        this.vodModalOfficialBtn.style.display = 'none';
+        this.vodModalOfficialBtn.onclick = null;
+      }
+    }
+    if (this.vodModalErrorOverlay) {
+      this.vodModalErrorOverlay.style.display = 'flex';
+    }
+    if (this.vodPlayerModal) {
+      this.vodPlayerModal.classList.add('active');
+    }
+  }
+
+  hideVodModalError() {
+    if (this.vodModalErrorOverlay) {
+      this.vodModalErrorOverlay.style.display = 'none';
+    }
+    if (this.vodModalVideo) {
+      this.vodModalVideo.style.display = 'block';
+    }
+  }
+
   // Play VOD Modal
   async playVod(videoNo, videoTitle, durationText) {
     if (window.app) window.app.showToast('다시보기 스트림을 불러오는 중...', 'info');
+    this.hideVodModalError();
 
     try {
       const res = await fetch(`/api/videos/${videoNo}/playback`);
       const data = await res.json();
+      const officialUrl = data.officialUrl || `https://chzzk.naver.com/video/${videoNo}`;
       if (!data.success || !data.streamUrl) {
+        if (data.paidBlocked || data.drmBlocked || data.adultBlocked) {
+          this.vodModalTitleText.textContent = `${videoTitle || data.videoTitle || '다시보기'}${durationText ? ` (${durationText})` : ''}`;
+          this.vodModalMeta.textContent = `채널: ${this.currentChannelData ? this.currentChannelData.channelName : ''}`;
+          this.vodQualitySelect.innerHTML = '';
+          const title = data.adultBlocked
+            ? '19세 연령 제한 다시보기'
+            : (data.paidBlocked ? '유료(프라임) 다시보기' : 'DRM 보호 다시보기');
+          this.showVodModalError({
+            title,
+            message: data.error || '재생 주소를 불러올 수 없습니다.',
+            officialUrl,
+            showLogin: Boolean(data.adultBlocked || (data.paidBlocked && data.needsLogin)),
+            videoNo,
+            videoTitle,
+            durationText
+          });
+          return;
+        }
         if (window.app) window.app.showToast(data.error || '재생 주소를 불러올 수 없습니다.', 'error');
         return;
       }
 
       this.activeVod = data;
       this.vodModalTitleText.textContent = `${videoTitle} (${durationText || ''})`;
-      this.vodModalMeta.textContent = `채널: ${this.currentChannelData ? this.currentChannelData.channelName : ''} | 해상도: ${data.qualities && data.qualities[0] ? data.qualities[0].quality : '1080p'}`;
+      this.vodModalMeta.textContent = `채널: ${this.currentChannelData ? this.currentChannelData.channelName : ''} | 해상도: ${data.qualities && data.qualities[0] ? data.qualities[0].quality : '1080p'}${data.drm ? ' | DRM 보호' : ''}`;
+
+      // Toggle download/cut buttons (disabled for DRM protected VODs)
+      if (this.vodModalDownloadBtn) this.vodModalDownloadBtn.style.display = data.drm ? 'none' : '';
+      if (this.vodModalCutBtn) this.vodModalCutBtn.style.display = data.drm ? 'none' : '';
 
       // Populate qualities
       this.vodQualitySelect.innerHTML = '';
@@ -518,6 +633,24 @@ class ChannelUI {
           opt.textContent = `${q.quality} 고화질`;
           this.vodQualitySelect.appendChild(opt);
         });
+      }
+
+      let extraDrmOverrides = null;
+      if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+        const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+        if (!drmPrep || !drmPrep.supported) {
+          this.showVodModalError({
+            title: 'DRM 보호 다시보기',
+            message: `${(drmPrep && drmPrep.reason) || '앱 내 DRM 재생을 시작할 수 없습니다.'} 치지직 공식 페이지에서 시청해 주세요.`,
+            officialUrl,
+            showLogin: false,
+            videoNo,
+            videoTitle,
+            durationText
+          });
+          return;
+        }
+        extraDrmOverrides = drmPrep.overrides;
       }
 
       this.destroyVodHls();
@@ -531,10 +664,26 @@ class ChannelUI {
 
       if (data.isHls || (data.streamUrl && data.streamUrl.includes('.m3u8'))) {
         if (window.Hls && window.Hls.isSupported()) {
+          const vodBase = { backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 };
+          if (extraDrmOverrides) Object.assign(vodBase, extraDrmOverrides);
           const vodCfg = (typeof window.buildChzzkHlsConfig === 'function')
-            ? window.buildChzzkHlsConfig({ backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 }, false)
-            : { enableWorker: true, lowLatencyMode: false, backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 };
+            ? window.buildChzzkHlsConfig(vodBase, false)
+            : Object.assign({ enableWorker: true, lowLatencyMode: false }, vodBase);
           const hls = new Hls(vodCfg);
+          hls.on(Hls.Events.ERROR, (ev, errData) => {
+            if (this.vodHls !== hls || !errData || !errData.fatal) return;
+            if (errData.type === Hls.ErrorTypes.KEY_SYSTEM_ERROR) {
+              this.showVodModalError({
+                title: 'DRM 보호 다시보기',
+                message: '콘텐츠 보호(DRM) 라이선스 인증 또는 기기 보안 환경(HDCP/CDM) 문제로 앱 내 재생이 제한되었습니다. 치지직 공식 페이지에서 시청해 주세요.',
+                officialUrl,
+                showLogin: false,
+                videoNo,
+                videoTitle,
+                durationText
+              });
+            }
+          });
           hls.loadSource(data.streamUrl);
           hls.attachMedia(this.vodModalVideo);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -567,6 +716,7 @@ class ChannelUI {
 
   closeVodModal() {
     this.destroyVodHls();
+    this.hideVodModalError();
     if (this.vodModalVideo) {
       this.vodModalVideo.pause();
       this.vodModalVideo.srcObject = null;

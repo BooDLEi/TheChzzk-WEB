@@ -2402,24 +2402,42 @@ class MultiViewManager {
       </div>
 
       <!-- In-Slot Error / Disconnect Overlay with Reconnect Button -->
-      ${slot.hasError ? `
+      ${slot.hasError ? (() => {
+        const isStaticWeb = Boolean(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb());
+        const showLoginBtn = Boolean((slot.adultBlocked || (slot.paidBlocked && slot.needsLogin)) && !isStaticWeb);
+        const showOfficialBtn = Boolean((slot.paidBlocked || slot.drmBlocked) && slot.officialUrl);
+        const safeOfficialUrl = slot.officialUrl ? escapeHtml(slot.officialUrl).replace(/'/g, "\\'") : '';
+        const iconSvg = (slot.adultBlocked || slot.paidBlocked || slot.drmBlocked)
+          ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="${slot.adultBlocked ? '#f87171' : '#38bdf8'}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`
+          : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`;
+        let overlayTitle = errTitle;
+        if (slot.adultBlocked) {
+          overlayTitle = `${escapeHtml(slot.channelName || '19세 연령 제한 방송')} (19세 제한)`;
+        } else if (slot.paidBlocked) {
+          overlayTitle = `${escapeHtml(slot.channelName || '유료 콘텐츠')} (유료 콘텐츠)`;
+        } else if (slot.drmBlocked) {
+          overlayTitle = `${escapeHtml(slot.channelName || 'DRM 보호 콘텐츠')} (DRM 보호 콘텐츠)`;
+        }
+        return `
         <div class="slot-error-overlay" id="slot-error-overlay-${i}" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
           <div class="slot-error-card">
-            <div class="slot-error-icon">
-              ${slot.adultBlocked
-                ? `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`
-                : `<svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`}
-            </div>
-            <div class="slot-error-title">${slot.adultBlocked ? `${escapeHtml(slot.channelName || '19세 연령 제한 방송')} (19세 제한)` : errTitle}</div>
+            <div class="slot-error-icon">${iconSvg}</div>
+            <div class="slot-error-title">${overlayTitle}</div>
             <div class="slot-error-msg">${escapeHtml(slot.errorMessage || errDefaultMsg)}</div>
             <div class="slot-error-actions">
-              ${slot.adultBlocked && !(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) ? `
+              ${showLoginBtn ? `
                 <button class="btn btn-sm btn-primary" onclick="window.app && window.app.startNaverSessionLogin({ autoReconnectSlot: ${i} })" style="display: inline-flex; align-items: center; gap: 5px;">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
                   <span>네이버 로그인 후 시청</span>
                 </button>
               ` : ''}
-              <button class="btn btn-sm ${slot.adultBlocked && !(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) ? 'btn-secondary' : 'btn-primary'} slot-error-retry-btn" onclick="window.multiview.reconnectSlot(${i})">
+              ${showOfficialBtn ? `
+                <button class="btn btn-sm ${showLoginBtn ? 'btn-secondary' : 'btn-primary'}" onclick="window.app && window.app.openExternal('${safeOfficialUrl}')" style="display: inline-flex; align-items: center; gap: 5px;">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                  <span>치지직 공식 페이지에서 시청</span>
+                </button>
+              ` : ''}
+              <button class="btn btn-sm ${(showLoginBtn || showOfficialBtn) ? 'btn-secondary' : 'btn-primary'} slot-error-retry-btn" onclick="window.multiview.reconnectSlot(${i})">
                 ${ICONS.refresh} <span>${reconnectLabel}</span>
               </button>
               <button class="btn btn-sm btn-ghost" onclick="window.multiview.closeSlot(${i})">
@@ -2428,7 +2446,8 @@ class MultiViewManager {
             </div>
           </div>
         </div>
-      ` : ''}
+        `;
+      })() : ''}
 
       <!-- Compact Bottom-Left Audio Pill Badge & Solo Pill -->
       <div class="slot-audio-pill-group ${(slot.type === 'youtube' || slot.type === 'vod') ? 'has-seekbar' : ''}" id="slot-audio-pill-group-${i}" onmousedown="event.stopPropagation()" onclick="event.stopPropagation()">
@@ -3103,6 +3122,12 @@ class MultiViewManager {
       }
       slot.hasError = false;
       slot.adultBlocked = false;
+      slot.drmBlocked = false;
+      slot.paidBlocked = false;
+      slot.needsLogin = false;
+      slot.isDrm = false;
+      slot.drmInfo = null;
+      slot.officialUrl = null;
       slot.errorMessage = null;
       this.renderSlots();
     }
@@ -3131,11 +3156,45 @@ class MultiViewManager {
           }
           slot.hasError = true;
           slot.adultBlocked = Boolean(data.adultBlocked);
+          slot.paidBlocked = Boolean(data.paidBlocked);
+          slot.drmBlocked = Boolean(data.drmBlocked);
+          slot.needsLogin = Boolean(data.needsLogin);
+          slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
           slot.errorMessage = data.error || '방송을 재생할 수 없습니다.';
           this.renderSlots();
         }
         if (window.app) window.app.showToast(data.error || '방송을 재생할 수 없습니다.', 'error');
         return;
+      }
+
+      let extraDrmOverrides = null;
+      if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+        const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+        if (!drmPrep || !drmPrep.supported) {
+          if (slot) {
+            slot.active = true;
+            slot.isLoading = false;
+            slot.channelId = channelId;
+            slot.lastChannelId = channelId;
+            if (data.channelName) {
+              slot.channelName = data.channelName;
+              slot.lastChannelName = data.channelName;
+            }
+            if (data.title) {
+              slot.title = data.title;
+              slot.lastTitle = data.title;
+            }
+            slot.hasError = true;
+            slot.drmBlocked = true;
+            slot.isDrm = true;
+            slot.drmInfo = data.drmInfo;
+            slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
+            slot.errorMessage = `${(drmPrep && drmPrep.reason) || '앱 내 DRM 재생을 시작할 수 없습니다.'} 치지직 공식 페이지에서 시청해 주세요.`;
+            this.renderSlots();
+          }
+          return;
+        }
+        extraDrmOverrides = drmPrep.overrides;
       }
 
       this.destroySlotStream(slot);
@@ -3149,11 +3208,15 @@ class MultiViewManager {
       slot.lastTitle = data.title;
       slot.masterUrl = data.masterUrl || masterUrl;
       slot.hlsUrl = data.hlsUrl || '';
+      slot.isDrm = Boolean(data.drm);
+      slot.drmInfo = data.drmInfo || null;
+      slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
       slot.hasPlayedOnce = false;
       slot._stallTimestamps = [];
       slot._netHiccupTimestamps = [];
       slot._lastStallRecordedAt = 0;
       slot._lastNonFatalLogAt = 0;
+      slot._lastWatchdogAt = 0;
 
       const activeLiveCount = this.slots.filter(s => s && s.active && s.type === 'live').length;
       const preferStdHls = Boolean(activeLiveCount >= 2 && slot.hlsUrl && slot.hlsUrl !== slot.masterUrl);
@@ -3165,6 +3228,9 @@ class MultiViewManager {
       slot.type = 'live';
       slot.active = true;
       slot.hasError = false;
+      slot.drmBlocked = false;
+      slot.paidBlocked = false;
+      slot.needsLogin = false;
       slot.errorMessage = null;
       if (window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb() && !slot.chatOpen) {
         setTimeout(() => {
@@ -3205,7 +3271,7 @@ class MultiViewManager {
 
       // Direct CDN stream playback (Bypasses Python proxy bottleneck for high-performance zero-delay playback)
       if (window.Hls && window.Hls.isSupported()) {
-        this.createHlsPlayer(slot, initialStreamUrl, preferStdHls);
+        this.createHlsPlayer(slot, initialStreamUrl, preferStdHls, extraDrmOverrides);
       } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
         video.src = initialStreamUrl;
         video.play().catch(err => {
@@ -3260,13 +3326,40 @@ class MultiViewManager {
       if (!data.success || !data.streamUrl) {
         slot.hasError = true;
         slot.adultBlocked = Boolean(data.adultBlocked);
+        slot.paidBlocked = Boolean(data.paidBlocked);
+        slot.drmBlocked = Boolean(data.drmBlocked);
+        slot.needsLogin = Boolean(data.needsLogin);
+        slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/video/${videoNo}`;
         slot.errorMessage = data.error || '다시보기 주소를 불러올 수 없습니다.';
         this.renderSlots();
         if (window.app) window.app.showToast(data.error || '다시보기 주소를 불러올 수 없습니다.', 'error');
         return;
       }
+
+      let extraDrmOverrides = null;
+      if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+        const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+        if (!drmPrep || !drmPrep.supported) {
+          slot.hasError = true;
+          slot.drmBlocked = true;
+          slot.isDrm = true;
+          slot.drmInfo = data.drmInfo;
+          slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/video/${videoNo}`;
+          slot.errorMessage = `${(drmPrep && drmPrep.reason) || '앱 내 DRM 재생을 시작할 수 없습니다.'} 치지직 공식 페이지에서 시청해 주세요.`;
+          this.renderSlots();
+          return;
+        }
+        extraDrmOverrides = drmPrep.overrides;
+      }
+
       slot.hasError = false;
       slot.adultBlocked = false;
+      slot.paidBlocked = false;
+      slot.drmBlocked = false;
+      slot.needsLogin = false;
+      slot.isDrm = Boolean(data.drm);
+      slot.drmInfo = data.drmInfo || null;
+      slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/video/${videoNo}`;
       slot.errorMessage = null;
 
       const initAudio = this._resolveInitialSlotAudio(slot, slotIndex, false);
@@ -3291,11 +3384,26 @@ class MultiViewManager {
 
       if (data.isHls || (data.streamUrl && data.streamUrl.includes('.m3u8'))) {
         if (window.Hls && window.Hls.isSupported()) {
+          const vodBase = { backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 };
+          if (extraDrmOverrides) Object.assign(vodBase, extraDrmOverrides);
           const vodCfg = (typeof window.buildChzzkHlsConfig === 'function')
-            ? window.buildChzzkHlsConfig({ backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 }, false)
-            : { enableWorker: true, backBufferLength: 25, maxBufferLength: 25, maxMaxBufferLength: 45, maxBufferSize: 28 * 1000 * 1000 };
+            ? window.buildChzzkHlsConfig(vodBase, false)
+            : Object.assign({ enableWorker: true }, vodBase);
           const hls = new Hls(vodCfg);
           slot.hls = hls;
+          hls.on(Hls.Events.ERROR, (ev, errData) => {
+            if (slot.hls !== hls || !errData || !errData.fatal) return;
+            if (errData.type === Hls.ErrorTypes.KEY_SYSTEM_ERROR) {
+              this.sendDiagnosticLog('DRM_ERROR', 'FATAL', `${errData.details || 'KEY_SYSTEM_ERROR'}`, slot.index, slot.channelName);
+              slot.hasError = true;
+              slot.drmBlocked = true;
+              slot.officialUrl = slot.officialUrl || `https://chzzk.naver.com/video/${videoNo}`;
+              slot.errorMessage = '콘텐츠 보호(DRM) 라이선스 인증 또는 기기 보안 환경(HDCP/CDM) 문제로 앱 내 재생이 제한되었습니다. 치지직 공식 페이지에서 시청해 주세요.';
+              try { hls.destroy(); } catch (_) {}
+              slot.hls = null;
+              this.renderSlots();
+            }
+          });
           hls.loadSource(data.streamUrl);
           hls.attachMedia(video);
           hls.on(Hls.Events.MANIFEST_PARSED, () => {
@@ -4226,9 +4334,16 @@ class MultiViewManager {
     slot._netHiccupTimestamps = [];
     slot._lastStallRecordedAt = 0;
     slot._lastNonFatalLogAt = 0;
+    slot._lastWatchdogAt = 0;
     slot.active = false;
     slot.hasError = false;
     slot.adultBlocked = false;
+    slot.drmBlocked = false;
+    slot.paidBlocked = false;
+    slot.needsLogin = false;
+    slot.isDrm = false;
+    slot.drmInfo = null;
+    slot.officialUrl = null;
     slot.errorMessage = null;
     slot.recordJobId = null;
     slot.recordStatus = null;
@@ -4322,6 +4437,7 @@ class MultiViewManager {
 
       const now = Date.now();
       stallStartTime = now;
+      const stallPos = video.currentTime;
 
       // Debounce rapid consecutive waiting spikes from a single seek/decode boundary
       if (!slot._lastStallRecordedAt || (now - slot._lastStallRecordedAt) >= 800) {
@@ -4344,8 +4460,8 @@ class MultiViewManager {
           bufLen
         );
 
-        // Permanently widen target latency cushion when a stream struggles
-        if (slot.hls && slot.hls.config && !slot.isTimeshifted) {
+        // Permanently widen target latency cushion only on actual buffer starvation
+        if (slot.hls && slot.hls.config && !slot.isTimeshifted && bufLen < 1.5) {
           const curTarget = slot.hls.config.liveSyncDuration || (slot.usingStandardHls ? 8.5 : 6.0);
           const newTarget = Math.min(slot.usingStandardHls ? 10.5 : 8.5, curTarget + 1.0);
           if (newTarget > curTarget) {
@@ -4375,43 +4491,84 @@ class MultiViewManager {
         }
       }, 400);
 
-      // Stall Recovery Watchdog (1600ms): breaks chronic LL-HLS edge stalls or reloads buffer cleanly
+      // Stall Recovery Watchdog (2500ms): avoid aggressive live-edge seeks when buffer is healthy
       if (slot.stallTimer) clearTimeout(slot.stallTimer);
       slot.stallTimer = setTimeout(() => {
         if (!slot.active || slot.videoEl !== video || video.paused) return;
         if (slot.isTimeshifted) {
-          if (slot.hls) slot.hls.startLoad(video.currentTime);
+          if (slot.hls && this.getBufferLength(video) < 0.5) slot.hls.startLoad(video.currentTime);
           return;
         }
 
-        // If LL-HLS stalled >= 2 times within 90s and Standard HLS is available, switch seamlessly
-        if (!slot.usingStandardHls && slot.hlsUrl && slot.hlsUrl !== slot.masterUrl && (slot._stallTimestamps || []).length >= 2) {
+        // If LL-HLS stalled >= 2 times within 90s with low buffer and Standard HLS is available, switch seamlessly
+        if (!slot.usingStandardHls && slot.hlsUrl && slot.hlsUrl !== slot.masterUrl &&
+            (slot._stallTimestamps || []).length >= 2 && this.getBufferLength(video) < 2.0) {
           this.switchSlotToStandardHls(slot);
           return;
         }
 
+        if (Math.abs(video.currentTime - stallPos) > 0.1) return;
+
+        const wdNow = Date.now();
+        if (slot._lastWatchdogAt && (wdNow - slot._lastWatchdogAt) < 8000) return;
+
         if (slot.hls && typeof slot.hls.liveSyncPosition === 'number' && slot.hls.liveSyncPosition > 0) {
           const curBuf = this.getBufferLength(video);
           const currentLag = slot.hls.liveSyncPosition - video.currentTime;
-          if (currentLag > 2.2 || curBuf < 0.35) {
-            const targetPos = slot.hls.liveSyncPosition;
-            this.sendDiagnosticLog(
-              'WATCHDOG',
-              'RESYNC',
-              `Stall watchdog re-syncing playhead to safe liveSyncPosition (${targetPos.toFixed(1)}s, lag=${currentLag.toFixed(1)}s, buf=${curBuf.toFixed(2)}s)`,
-              slot.index,
-              slot.channelName,
-              currentLag,
-              curBuf
-            );
-            try { video.currentTime = targetPos; } catch (_) {}
-            slot.hls.startLoad(targetPos);
-            video.play().catch(() => {});
+          const targetPos = slot.hls.liveSyncPosition;
+
+          if (curBuf < 0.5) {
+            slot._lastWatchdogAt = wdNow;
+            if (currentLag > 4.0) {
+              this.sendDiagnosticLog(
+                'WATCHDOG',
+                'RESYNC',
+                `Stall watchdog re-syncing playhead to safe liveSyncPosition (${targetPos.toFixed(1)}s, lag=${currentLag.toFixed(1)}s, buf=${curBuf.toFixed(2)}s)`,
+                slot.index,
+                slot.channelName,
+                currentLag,
+                curBuf
+              );
+              try { video.currentTime = targetPos; } catch (_) {}
+              slot.hls.startLoad(targetPos);
+              video.play().catch(() => {});
+            } else {
+              slot.hls.startLoad(-1);
+              video.play().catch(() => {});
+            }
           } else {
-            slot.hls.startLoad(video.currentTime);
+            if (currentLag > 12.0) {
+              slot._lastWatchdogAt = wdNow;
+              this.sendDiagnosticLog(
+                'WATCHDOG',
+                'RESYNC',
+                `Stall watchdog re-syncing playhead to safe liveSyncPosition (${targetPos.toFixed(1)}s, lag=${currentLag.toFixed(1)}s, buf=${curBuf.toFixed(2)}s)`,
+                slot.index,
+                slot.channelName,
+                currentLag,
+                curBuf
+              );
+              try { video.currentTime = targetPos; } catch (_) {}
+              slot.hls.startLoad(targetPos);
+              video.play().catch(() => {});
+            } else if (Math.abs(video.currentTime - stallPos) < 0.05) {
+              slot._lastWatchdogAt = wdNow;
+              const nudgePos = video.currentTime + Math.min(0.15, Math.max(0.05, curBuf - 0.2));
+              this.sendDiagnosticLog(
+                'WATCHDOG',
+                'NUDGE',
+                `Stall watchdog nudging playhead within healthy buffer (${nudgePos.toFixed(2)}s, lag=${currentLag.toFixed(1)}s, buf=${curBuf.toFixed(2)}s)`,
+                slot.index,
+                slot.channelName,
+                currentLag,
+                curBuf
+              );
+              try { video.currentTime = nudgePos; } catch (_) {}
+              video.play().catch(() => {});
+            }
           }
         }
-      }, 1600);
+      }, 2500);
     });
 
     video.addEventListener('playing', () => {
@@ -4454,6 +4611,7 @@ class MultiViewManager {
     slot._stallTimestamps = [];
     slot._netHiccupTimestamps = [];
     slot._lastStallRecordedAt = 0;
+    slot._lastWatchdogAt = 0;
     slot.stallCount = 0;
     if (slot.stallTimer) {
       clearTimeout(slot.stallTimer);
@@ -4474,7 +4632,7 @@ class MultiViewManager {
     return true;
   }
 
-  createHlsPlayer(slot, masterUrl, useStandardHls = false) {
+  createHlsPlayer(slot, masterUrl, useStandardHls = false, extraHlsOverrides = null) {
     if (!window.Hls || !window.Hls.isSupported() || !slot.videoEl) return null;
 
     if (slot.hls) {
@@ -4494,15 +4652,15 @@ class MultiViewManager {
     const video = slot.videoEl;
     const hlsOverrides = {
       lowLatencyMode: !isStandardHls, // LL-HLS (1-2 slots) vs Standard HLS (fallback / 3+ slots)
-      backBufferLength: activeLiveCount >= 3 ? 15 : 22,
-      maxBufferLength: isStandardHls ? 20 : 16,
-      maxMaxBufferLength: isStandardHls ? 36 : 28,
-      maxBufferSize: (activeLiveCount >= 3 ? 16 : 22) * 1000 * 1000,
+      backBufferLength: activeLiveCount >= 3 ? 12 : 18,
+      maxBufferLength: activeLiveCount >= 3 ? (isStandardHls ? 14 : 12) : (isStandardHls ? 18 : 14),
+      maxMaxBufferLength: activeLiveCount >= 3 ? (isStandardHls ? 24 : 20) : (isStandardHls ? 30 : 24),
+      maxBufferSize: (activeLiveCount >= 3 ? 12 : 18) * 1000 * 1000,
       liveSyncDuration: targetSyncDur,
       liveMaxLatencyDuration: maxLatDur,
       maxLiveSyncPlaybackRate: 1.0,   // Never drain live buffer below target via 1.02x speedup
       liveDurationInfinity: true,
-      highBufferWatchdogPeriod: 1,    // 미세 버퍼 공백(Hole) 조기 감지 (1초)
+      highBufferWatchdogPeriod: 3,    // 과민한 버퍼 스톨 오탐 방지 (hls.js 기본값 3초)
       maxBufferHole: 0.6,             // 미세 시간 갭(Gap)으로 인한 멈춤 자동 건너뛰기
       maxFragLookUpTolerance: 0.25,   // 프래그먼트 조회 허용 오차
       nudgeOffset: 0.15,              // 버퍼 스톨 넛지 오프셋
@@ -4529,6 +4687,9 @@ class MultiViewManager {
       abrBandWidthFactor: 0.88,
       abrBandWidthUpFactor: 0.7
     };
+    if (extraHlsOverrides && typeof extraHlsOverrides === 'object') {
+      Object.assign(hlsOverrides, extraHlsOverrides);
+    }
     const hlsConfig = (typeof window.buildChzzkHlsConfig === 'function')
       ? window.buildChzzkHlsConfig(hlsOverrides, true)
       : Object.assign({ enableWorker: true, startFragPrefetch: true }, hlsOverrides);
@@ -4679,6 +4840,16 @@ class MultiViewManager {
               hls.recoverMediaError();
             }
             break;
+          case Hls.ErrorTypes.KEY_SYSTEM_ERROR:
+            this.sendDiagnosticLog('DRM_ERROR', 'FATAL', `${errData.details || 'KEY_SYSTEM_ERROR'} (${errData.type})`, slot.index, slot.channelName);
+            slot.hasError = true;
+            slot.drmBlocked = true;
+            slot.officialUrl = slot.officialUrl || (slot.channelId ? `https://chzzk.naver.com/live/${slot.channelId}` : '');
+            slot.errorMessage = '콘텐츠 보호(DRM) 라이선스 인증 또는 기기 보안 환경(HDCP/CDM) 문제로 앱 내 재생이 제한되었습니다. 치지직 공식 페이지에서 시청해 주세요.';
+            try { hls.destroy(); } catch (_) {}
+            slot.hls = null;
+            this.renderSlots();
+            break;
           default:
             this.sendDiagnosticLog('RECOVERY', 'RELOAD', `Fatal unrecoverable error (${errData.details}). Reloading slot stream...`, slot.index, slot.channelName);
             await this.recoverSlotStream(slot.index);
@@ -4701,20 +4872,41 @@ class MultiViewManager {
       const res = await fetch(`/api/live/${slot.channelId}`);
       const data = await res.json();
       if (data.success && data.masterUrl) {
+        let extraDrmOverrides = null;
+        if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+          const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+          if (!drmPrep || !drmPrep.supported) {
+            slot.hasError = true;
+            slot.drmBlocked = true;
+            slot.isDrm = true;
+            slot.drmInfo = data.drmInfo;
+            slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${slot.channelId}`;
+            slot.errorMessage = `${(drmPrep && drmPrep.reason) || '앱 내 DRM 재생을 시작할 수 없습니다.'} 치지직 공식 페이지에서 시청해 주세요.`;
+            this.renderSlots();
+            return;
+          }
+          extraDrmOverrides = drmPrep.overrides;
+        }
         slot.masterUrl = data.masterUrl;
         slot.hlsUrl = data.hlsUrl || '';
+        slot.isDrm = Boolean(data.drm);
+        slot.drmInfo = data.drmInfo || null;
+        slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${slot.channelId}`;
         const targetUrl = (slot.usingStandardHls && slot.hlsUrl) ? slot.hlsUrl : data.masterUrl;
         slot.streamUrl = targetUrl;
         slot.consecutiveNetworkErrors = 0;
         slot.consecutiveMediaErrors = 0;
         slot.hasError = false;
         slot.adultBlocked = false;
+        slot.paidBlocked = false;
+        slot.drmBlocked = false;
+        slot.needsLogin = false;
         slot.errorMessage = null;
         slot.hasPlayedOnce = false;
         slot._stallTimestamps = [];
 
         if (slot.videoEl && window.Hls && window.Hls.isSupported()) {
-          this.createHlsPlayer(slot, targetUrl, slot.usingStandardHls);
+          this.createHlsPlayer(slot, targetUrl, slot.usingStandardHls, extraDrmOverrides);
         } else if (slot.videoEl) {
           slot.videoEl.src = targetUrl;
           slot.videoEl.play().catch(() => {});
@@ -4726,6 +4918,10 @@ class MultiViewManager {
         this.sendDiagnosticLog('RECOVERY', 'FAILED', `Broadcast may have ended (${data.error || 'no masterUrl'})`, slotIndex, slot.channelName);
         slot.hasError = true;
         slot.adultBlocked = Boolean(data.adultBlocked);
+        slot.paidBlocked = Boolean(data.paidBlocked);
+        slot.drmBlocked = Boolean(data.drmBlocked);
+        slot.needsLogin = Boolean(data.needsLogin);
+        slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${slot.channelId}`;
         if (data.channelName) slot.channelName = data.channelName;
         if (data.title) slot.title = data.title;
         slot.errorMessage = data.error || (data && data.isOnline === false ? '방송이 종료되었습니다.' : '스트림 연결에 실패했습니다.');
@@ -4785,6 +4981,9 @@ class MultiViewManager {
 
     slot.hasError = false;
     slot.adultBlocked = false;
+    slot.paidBlocked = false;
+    slot.drmBlocked = false;
+    slot.needsLogin = false;
     slot.errorMessage = null;
 
     try {
@@ -4823,6 +5022,10 @@ class MultiViewManager {
 
         if (!data.success || !masterUrl) {
           slot.adultBlocked = Boolean(data.adultBlocked);
+          slot.paidBlocked = Boolean(data.paidBlocked);
+          slot.drmBlocked = Boolean(data.drmBlocked);
+          slot.needsLogin = Boolean(data.needsLogin);
+          slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
           if (data.channelName) {
             slot.channelName = data.channelName;
             slot.lastChannelName = data.channelName;
@@ -4837,6 +5040,19 @@ class MultiViewManager {
           throw new Error(data.error || '방송 스트림을 가져올 수 없습니다.');
         }
 
+        let extraDrmOverrides = null;
+        if (data.drm && data.drmInfo && typeof window.prepareChzzkDrmHlsOverrides === 'function') {
+          const drmPrep = await window.prepareChzzkDrmHlsOverrides(data.drmInfo);
+          if (!drmPrep || !drmPrep.supported) {
+            slot.drmBlocked = true;
+            slot.isDrm = true;
+            slot.drmInfo = data.drmInfo;
+            slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
+            throw new Error(`${(drmPrep && drmPrep.reason) || '앱 내 DRM 재생을 시작할 수 없습니다.'} 치지직 공식 페이지에서 시청해 주세요.`);
+          }
+          extraDrmOverrides = drmPrep.overrides;
+        }
+
         slot.channelId = channelId;
         slot.lastChannelId = channelId;
         slot.channelName = data.channelName || slot.channelName || slot.lastChannelName;
@@ -4845,6 +5061,9 @@ class MultiViewManager {
         slot.lastTitle = slot.title;
         slot.masterUrl = data.masterUrl || masterUrl;
         slot.hlsUrl = data.hlsUrl || '';
+        slot.isDrm = Boolean(data.drm);
+        slot.drmInfo = data.drmInfo || null;
+        slot.officialUrl = data.officialUrl || `https://chzzk.naver.com/live/${channelId}`;
         slot.hasPlayedOnce = false;
         slot._stallTimestamps = [];
         slot._netHiccupTimestamps = [];
@@ -4882,7 +5101,7 @@ class MultiViewManager {
         this.bindLiveVideoEvents(slot, video);
 
         if (window.Hls && window.Hls.isSupported()) {
-          this.createHlsPlayer(slot, targetUrl, preferStdHls);
+          this.createHlsPlayer(slot, targetUrl, preferStdHls, extraDrmOverrides);
         } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
           video.src = targetUrl;
           video.play().catch(() => {});
@@ -6780,14 +6999,16 @@ class MultiViewManager {
     const hint = container.querySelector('.chat-empty-hint');
     if (hint) hint.remove();
 
-    // Prevent excessive memory usage, while keeping scroll offset intact when user scrolled up
+    // Prevent excessive memory usage, while avoiding forced reflow during auto-scroll
     if (container.childNodes.length > 150) {
       const first = container.firstChild;
       if (first) {
-        const h = first.offsetHeight || 0;
-        first.remove();
         if (slot.autoScroll === false) {
+          const h = first.offsetHeight || 0;
+          first.remove();
           container.scrollTop = Math.max(0, container.scrollTop - h);
+        } else {
+          first.remove();
         }
       }
     }
@@ -6979,6 +7200,10 @@ class MultiViewManager {
   async startScreenRecording(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot || !slot.active || !slot.videoEl) return;
+    if (slot.isDrm) {
+      if (window.app) window.app.showToast('DRM 보호 콘텐츠는 정책상 녹화할 수 없습니다.', 'warning');
+      return;
+    }
 
     try {
       const video = slot.videoEl;
@@ -7512,6 +7737,10 @@ class MultiViewManager {
 
     if (slot.type !== 'live') {
       if (window.app) window.app.showToast('실시간 생방송만 원본 녹화가 가능합니다. (VOD/클립은 다운로드 기능 이용)', 'warning');
+      return;
+    }
+    if (slot.isDrm) {
+      if (window.app) window.app.showToast('DRM 보호 콘텐츠는 정책상 녹화할 수 없습니다.', 'warning');
       return;
     }
 

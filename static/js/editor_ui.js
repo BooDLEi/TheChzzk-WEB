@@ -515,7 +515,19 @@ class VideoEditorUI {
         })
       });
 
-      const data = await res.json();
+      let data = null;
+      if (!res.ok) {
+        try {
+          data = await res.json();
+        } catch (_) {
+          data = null;
+        }
+        const errMsg = (data && (data.error || data.detail)) || `서버 오류 (HTTP ${res.status})`;
+        if (window.app) window.app.showToast(errMsg, 'error');
+        return;
+      }
+
+      data = await res.json();
       if (data.success) {
         if (window.app) window.app.showToast(`'${data.filename}' 클립 생성 완료!`, 'success');
         this.loadClipsList();
