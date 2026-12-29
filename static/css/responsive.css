@@ -6,6 +6,30 @@
      모든 모드 꾹 눌러 슬롯 위치 교환 드래그 UX를 제공합니다.
    ============================================================ */
 
+/* Batch 2.5: PC 기본 숨김 및 리사이즈 드래그 중 iframe/video 포인터 가로채기 차단 */
+.mv-menu-reveal-btn,
+.mv-mobile-empty-state {
+  display: none;
+}
+
+html.mv-resizing-active iframe,
+html.mv-resizing-active video {
+  pointer-events: none !important;
+  user-select: none !important;
+}
+
+/* Android APK 폴드 펼침/태블릿급 대화면 일관성 보장 (PC 무영향) */
+html.is-android-apk #multiviewToolbar,
+html.is-android-apk #mvMobileBottomBar {
+  display: none !important;
+}
+
+html.is-android-apk .mv-mobile-toolbar {
+  display: flex !important;
+  position: relative !important;
+  flex: 0 0 auto !important;
+}
+
 @media (max-width: 960px), ((hover: none) and (pointer: coarse) and (max-height: 760px)), ((hover: none) and (pointer: coarse) and (max-width: 1366px)) {
   html, body {
     width: 100% !important;
@@ -33,6 +57,11 @@
 
   html.is-android-apk main {
     padding-top: 0 !important;
+  }
+
+  /* Android 15 Edge-to-Edge: native rootLayout applies systemBars/displayCutout/ime padding, avoid double padding */
+  html.is-android-apk header {
+    padding: 4px 6px !important;
   }
 
   header {
@@ -180,6 +209,10 @@
   @media (orientation: landscape) {
     header {
       padding: 3px 8px max(3px, env(safe-area-inset-bottom)) 8px !important;
+    }
+
+    html.is-android-apk header {
+      padding: 3px 8px !important;
     }
 
     .nav-tabs {
@@ -685,6 +718,11 @@
     z-index: 950 !important;
   }
 
+  html.is-android-apk #toast-container,
+  html.is-android-apk .toast-container {
+    bottom: 64px !important;
+  }
+
   .toast {
     max-width: 100% !important;
     width: fit-content !important;
@@ -794,34 +832,51 @@
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
-    gap: 6px !important;
-    height: 44px !important;
-    padding: 0 6px !important;
+    gap: 8px !important;
+    height: 48px !important;
+    padding: 0 8px !important;
     background: #10151f !important;
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
     border-radius: 10px !important;
     flex-shrink: 0 !important;
-    overflow: hidden !important;
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    scrollbar-width: none !important;
+  }
+
+  .mv-mobile-toolbar::-webkit-scrollbar {
+    display: none !important;
+  }
+
+  .mv-mob-toolbar-left {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    flex-shrink: 0 !important;
   }
 
   .mv-mob-toolbar-right {
     display: flex !important;
     align-items: center !important;
-    gap: 5px !important;
+    gap: 6px !important;
+    margin-left: auto !important;
     flex-shrink: 0 !important;
   }
 
   .mv-mob-btn {
     display: inline-flex !important;
     align-items: center !important;
-    gap: 5px !important;
-    height: 32px !important;
-    padding: 0 10px !important;
-    border-radius: 8px !important;
+    gap: 6px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    height: 38px !important;
+    padding: 0 11px !important;
+    border-radius: 9px !important;
     background: #18202f !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
     color: #e2e8f0 !important;
-    font-size: 12px !important;
+    font-size: 12.5px !important;
     font-weight: 700 !important;
     white-space: nowrap !important;
     flex-shrink: 0 !important;
@@ -837,12 +892,14 @@
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    width: 32px !important;
-    height: 32px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    width: 38px !important;
+    height: 38px !important;
     padding: 0 !important;
-    border-radius: 8px !important;
+    border-radius: 9px !important;
     background: #18202f !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
     color: #cbd5e1 !important;
     flex-shrink: 0 !important;
   }
@@ -850,41 +907,146 @@
   .mv-mob-add-btn {
     display: inline-flex !important;
     align-items: center !important;
-    gap: 4px !important;
-    height: 32px !important;
-    padding: 0 11px !important;
-    border-radius: 8px !important;
+    gap: 5px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    height: 38px !important;
+    padding: 0 12px !important;
+    border-radius: 9px !important;
     background: #00ffa3 !important;
     border: none !important;
     color: #041d12 !important;
-    font-size: 12px !important;
+    font-size: 12.5px !important;
     font-weight: 800 !important;
     white-space: nowrap !important;
     flex-shrink: 0 !important;
   }
 
-  /* 비디오 바깥쪽 상단 슬림 전용 헤더 (28~32px) */
+  /* 모바일 슬롯 상단 오버레이 헤더 (비디오 내부 귀속, 유휴 시 반투명 1행 이름+닫기만 유지) */
   .slot-mobile-header {
     display: flex !important;
-    align-items: center !important;
+    align-items: flex-start !important;
     justify-content: space-between !important;
     gap: 6px !important;
-    height: 30px !important;
-    min-height: 30px !important;
-    padding: 0 7px !important;
-    background: #121722 !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 18 !important;
+    height: auto !important;
+    min-height: 36px !important;
+    padding: 4px 4px 8px 9px !important;
+    background: linear-gradient(to bottom, rgba(8, 10, 16, 0.82), rgba(8, 10, 16, 0.35) 65%, transparent) !important;
+    border-bottom: none !important;
     flex-shrink: 0 !important;
     overflow: hidden !important;
+    transition: background 0.2s ease, opacity 0.2s ease !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mobile-header {
+    background: transparent !important;
+    pointer-events: none !important;
+    padding-bottom: 2px !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mob-hdr-left {
+    opacity: 0.42 !important;
+    pointer-events: auto !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mob-ch-name {
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mob-genre-badge,
+  .player-slot.is-ui-idle .slot-mob-live-title {
+    display: none !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mob-btn:not(.is-close) {
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  .player-slot.is-ui-idle .slot-mob-btn.is-close {
+    opacity: 0.48 !important;
+    pointer-events: auto !important;
+  }
+
+  .player-slot.is-ui-idle .slot-overlay-bottom {
+    opacity: 0 !important;
+    pointer-events: none !important;
   }
 
   .slot-mob-hdr-left {
     display: flex !important;
-    align-items: center !important;
+    align-items: flex-start !important;
     gap: 6px !important;
     min-width: 0 !important;
-    flex: 1 1 auto !important;
+    flex: 1 1 0 !important;
     overflow: hidden !important;
+    padding-top: 2px !important;
+  }
+
+  .slot-mob-hdr-text {
+    display: flex !important;
+    flex-direction: column !important;
+    min-width: 0 !important;
+    flex: 1 1 0 !important;
+    gap: 1px !important;
+    overflow: hidden !important;
+  }
+
+  .slot-mob-hdr-row1 {
+    display: flex !important;
+    align-items: center !important;
+    gap: 5px !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .slot-mob-genre-badge {
+    font-size: 9.5px !important;
+    font-weight: 700 !important;
+    color: #00ffa3 !important;
+    background: rgba(0, 255, 163, 0.16) !important;
+    border: 1px solid rgba(0, 255, 163, 0.34) !important;
+    border-radius: 4px !important;
+    padding: 0 5px !important;
+    line-height: 15px !important;
+    white-space: nowrap !important;
+    max-width: 84px !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    flex-shrink: 0 !important;
+  }
+
+  .slot-mob-live-title {
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    color: rgba(226, 232, 240, 0.88) !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9) !important;
+    line-height: 1.25 !important;
+  }
+
+  .slot-mob-audio-dot {
+    width: 7px !important;
+    height: 7px !important;
+    border-radius: 50% !important;
+    flex-shrink: 0 !important;
+  }
+
+  .slot-mob-audio-dot.is-chzzk {
+    background: #00ffa3 !important;
+    box-shadow: 0 0 6px rgba(0, 255, 163, 0.7) !important;
+  }
+
+  .slot-mob-audio-dot.is-youtube {
+    background: #ef4444 !important;
+    box-shadow: 0 0 6px rgba(239, 68, 68, 0.7) !important;
   }
 
   .slot-mob-plat-chip {
@@ -949,13 +1111,25 @@
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
-    width: 24px !important;
-    height: 24px !important;
+    min-width: 38px !important;
+    min-height: 38px !important;
+    width: 38px !important;
+    height: 38px !important;
     padding: 0 !important;
-    border-radius: 6px !important;
+    border-radius: 8px !important;
     border: none !important;
     background: transparent !important;
-    color: #cbd5e1 !important;
+    color: #e2e8f0 !important;
+    flex-shrink: 0 !important;
+  }
+
+  .slot-mob-btn.active {
+    background: rgba(0, 255, 163, 0.16) !important;
+    color: #00ffa3 !important;
+  }
+
+  .slot-mob-btn.is-close {
+    color: #fca5a5 !important;
   }
 
   .slot-mob-btn.slot-mob-main-btn.active {
@@ -1035,31 +1209,129 @@
     box-shadow: 0 0 12px rgba(239, 68, 68, 0.28) !important;
   }
 
-  /* 중앙 알약형 비율 조절 드래그 핸들 */
+  /* 양축 알약형 비율 조절 드래그 핸들 (Pointer Events, 28px 히트 영역) */
   .mv-mobile-split-divider {
     display: flex !important;
     align-items: center !important;
     justify-content: center !important;
-    height: 18px !important;
-    width: 100% !important;
+    position: relative !important;
     touch-action: none !important;
-    cursor: row-resize !important;
     user-select: none !important;
-    z-index: 20 !important;
+    z-index: 25 !important;
+    background: transparent !important;
+  }
+
+  .mv-mobile-split-divider::before {
+    content: "";
+    position: absolute;
+    pointer-events: auto;
+  }
+
+  .mv-mobile-split-divider.is-axis-y {
+    width: 100% !important;
+    height: 12px !important;
+    cursor: ns-resize !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-y::before {
+    left: 0;
+    right: 0;
+    top: -8px;
+    bottom: -8px;
+  }
+
+  .mv-mobile-split-divider.is-axis-x {
+    width: 12px !important;
+    height: 100% !important;
+    cursor: ew-resize !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-x::before {
+    top: 0;
+    bottom: 0;
+    left: -8px;
+    right: -8px;
   }
 
   .mv-divider-pill {
+    border-radius: 999px !important;
+    background: rgba(255, 255, 255, 0.28) !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    transition: background 0.15s ease, width 0.15s ease, height 0.15s ease !important;
+    pointer-events: none !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-y .mv-divider-pill {
     width: 48px !important;
     height: 5px !important;
-    border-radius: 999px !important;
-    background: rgba(255, 255, 255, 0.24) !important;
-    border: 1px solid rgba(255, 255, 255, 0.12) !important;
-    transition: background 0.15s ease, width 0.15s ease !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-x .mv-divider-pill {
+    width: 5px !important;
+    height: 48px !important;
   }
 
   .mv-mobile-split-divider.is-dragging .mv-divider-pill {
     background: #00ffa3 !important;
-    width: 68px !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-y.is-dragging .mv-divider-pill {
+    width: 72px !important;
+  }
+
+  .mv-mobile-split-divider.is-axis-x.is-dragging .mv-divider-pill {
+    height: 72px !important;
+  }
+
+  /* 활성 슬롯 0개일 때 단일 빈 상태 카드 */
+  .mv-mobile-empty-state {
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: center !important;
+    justify-content: center !important;
+    text-align: center !important;
+    gap: 12px !important;
+    width: 100% !important;
+    max-width: 340px !important;
+    padding: 26px 20px !important;
+    border-radius: 16px !important;
+    background: rgba(16, 21, 31, 0.92) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    color: #e2e8f0 !important;
+  }
+
+  .mv-mobile-empty-icon {
+    width: 52px !important;
+    height: 52px !important;
+    border-radius: 14px !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    background: rgba(0, 255, 163, 0.1) !important;
+    border: 1px solid rgba(0, 255, 163, 0.25) !important;
+    color: #00ffa3 !important;
+  }
+
+  .mv-mobile-empty-title {
+    font-size: 15px !important;
+    font-weight: 800 !important;
+    color: #f8fafc !important;
+  }
+
+  .mv-mobile-empty-desc {
+    font-size: 12.5px !important;
+    color: var(--text-muted) !important;
+    line-height: 1.45 !important;
+  }
+
+  .mv-mobile-empty-actions {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    gap: 8px !important;
+    flex-wrap: wrap !important;
+    margin-top: 4px !important;
+    width: 100% !important;
   }
 
   /* 바텀시트 공통 */
@@ -1092,6 +1364,10 @@
     transform: translateY(105%) !important;
     transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1) !important;
     pointer-events: none !important;
+  }
+
+  html.is-android-apk .mv-mobile-sheet {
+    padding: 8px 16px 16px 16px !important;
   }
 
   .mv-mobile-sheet.open {
@@ -1467,97 +1743,535 @@
     margin-top: 1px !important;
   }
 
-  /* 멀티뷰 공통 컨테이너 */
+  /* 멀티뷰 공통 Non-Overlay Flex 컨테이너 (세로/가로/폴드 펼침 일관성) */
+  #multiview-tab.active {
+    display: flex !important;
+    flex-direction: column !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    padding: 4px !important;
+    overflow: hidden !important;
+  }
+
   .multiview-container {
     display: flex !important;
     flex-direction: column !important;
     width: 100% !important;
     height: 100% !important;
     min-height: 0 !important;
-    gap: 6px !important;
+    gap: 4px !important;
     overflow: hidden !important;
   }
 
+  .mv-mobile-toolbar {
+    position: relative !important;
+    flex: 0 0 auto !important;
+    z-index: 10 !important;
+  }
+
+  header {
+    position: relative !important;
+    flex: 0 0 auto !important;
+  }
+
   .multiview-workspace {
-    flex: 1 1 auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 0 !important;
     min-height: 0 !important;
     width: 100% !important;
     padding: 0 !important;
-    overflow-y: auto !important;
-    overflow-x: hidden !important;
+    overflow: hidden !important;
   }
 
-  /* 5-A. 세로모드(Portrait) */
-  @media (orientation: portrait) {
-    #multiview-tab.active {
-      display: flex !important;
-      flex-direction: column !important;
-      height: 100% !important;
-      overflow: hidden !important;
-      padding: 6px !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait {
-      display: grid !important;
-      gap: 6px !important;
-      width: 100% !important;
-      min-height: 0 !important;
-      align-content: start !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait.mode-mob-split {
-      gap: 0 !important;
-      height: 100% !important;
-      overflow: hidden !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot {
-      display: flex !important;
-      flex-direction: column !important;
-      width: 100% !important;
-      min-width: 0 !important;
-      max-width: 100% !important;
-      height: 100% !important;
-      min-height: 0 !important;
-      position: relative !important;
-      border-radius: 10px !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait:not(.mode-mob-split) .player-slot {
-      height: auto !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait.mode-mob-split .player-slot .slot-video-area {
-      width: 100% !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      height: auto !important;
-      aspect-ratio: auto !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-portrait:not(.mode-mob-split) .player-slot .slot-video-area {
-      width: 100% !important;
-      aspect-ratio: 16 / 9 !important;
-      height: auto !important;
-      flex: none !important;
-    }
-
-    .chat-dock-panel,
-    .slot-chat-column,
-    .slot-playlist-column,
-    .slot-related-column {
-      width: 100% !important;
-      min-width: 100% !important;
-      max-width: 100% !important;
-      height: 220px !important;
-      min-height: 170px !important;
-      max-height: 40vh !important;
-      border-left: none !important;
-      border-top: 1px solid var(--border-color) !important;
-    }
+  /* 수동 [메뉴 숨김] 모드에서만 툴바/하단탭 숨김 및 플로팅 [메뉴 표시] 노출 */
+  html.is-mobile-ui.mv-menu-hidden #mvMobileToolbar,
+  html.is-mobile-ui.mv-menu-hidden header {
+    display: none !important;
   }
 
-  /* 5-B. 가로모드(Landscape): 자동 몰입형 풀스크린 (상단바/하단탭 숨김, 탭 시 노출) */
+  html.is-mobile-ui.mv-menu-hidden .mv-menu-reveal-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    position: fixed !important;
+    top: 0 !important;
+    left: 50% !important;
+    right: auto !important;
+    transform: translateX(-50%) !important;
+    width: 56px !important;
+    height: 16px !important;
+    min-width: 56px !important;
+    min-height: 16px !important;
+    padding: 0 !important;
+    border-radius: 0 0 10px 10px !important;
+    background: rgba(18, 22, 32, 0.55) !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    border-top: none !important;
+    color: #e2e8f0 !important;
+    opacity: 0.55 !important;
+    z-index: 420 !important;
+    box-shadow: none !important;
+    touch-action: none !important;
+  }
+
+  html.is-mobile-ui.mv-menu-hidden .mv-menu-reveal-btn::after {
+    content: "" !important;
+    position: absolute !important;
+    top: 0 !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    width: 76px !important;
+    height: 30px !important;
+    background: transparent !important;
+  }
+
+  /* 모바일 빈 상태(활성 슬롯 0개) */
+  .players-grid.mode-mobile-empty {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex: 1 1 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    padding: 16px !important;
+    overflow: auto !important;
+  }
+
+  /* 세로 / 가로 / 폴드 펼침 공용 풀-스테이지 그리드 (JS가 gridTemplateColumns/Rows 직접 제어) */
+  .players-grid.mode-snap-grid.mode-mobile-portrait,
+  .players-grid.mode-snap-grid.mode-mobile-wide,
+  .players-grid.mode-snap-grid.mode-mobile-landscape {
+    display: grid !important;
+    flex: 1 1 0 !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    gap: 0 !important;
+    overflow: hidden !important;
+  }
+
+  .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot,
+  .players-grid.mode-snap-grid.mode-mobile-wide .player-slot,
+  .players-grid.mode-snap-grid.mode-mobile-landscape .player-slot {
+    display: flex !important;
+    flex-direction: column !important;
+    width: 100% !important;
+    height: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    max-width: none !important;
+    position: relative !important;
+    border-radius: 8px !important;
+    overflow: hidden !important;
+  }
+
+  .players-grid.mode-snap-grid.mode-mobile-portrait .player-slot .slot-video-area,
+  .players-grid.mode-snap-grid.mode-mobile-wide .player-slot .slot-video-area,
+  .players-grid.mode-snap-grid.mode-mobile-landscape .player-slot .slot-video-area {
+    width: 100% !important;
+    flex: 1 1 0 !important;
+    min-height: 0 !important;
+    min-width: 0 !important;
+    height: auto !important;
+    aspect-ratio: auto !important;
+  }
+
+  /* 슬롯 내부 본문 래퍼: Dock(분할) / Overlay(반투명) 공용 Flex 구조 */
+  .player-slot .slot-body-row {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 0 !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    min-height: 0 !important;
+    position: relative !important;
+    overflow: hidden !important;
+  }
+
+  .player-slot.chat-layout-row .slot-body-row {
+    flex-direction: row !important;
+  }
+
+  /* 모바일 채팅 컨트롤 바 (PC 전용 컨트롤은 숨기고 모바일 전용 3버튼 표시) */
+  .slot-chat-desktop-ctrls {
+    display: none !important;
+  }
+
+  .slot-chat-mob-ctrls {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 4px !important;
+    flex-shrink: 0 !important;
+    pointer-events: auto !important;
+  }
+
+  .slot-chat-mob-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    min-width: 32px !important;
+    min-height: 32px !important;
+    padding: 0 6px !important;
+    border-radius: 7px !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    background: rgba(15, 20, 30, 0.72) !important;
+    color: #e2e8f0 !important;
+    font-size: 11px !important;
+    font-weight: 800 !important;
+    pointer-events: auto !important;
+  }
+
+  .slot-chat-mob-btn.is-close {
+    color: #fca5a5 !important;
+  }
+
+  /* 5-A. Dock(분할 도킹) 모드: 비디오와 채팅을 Flex로 완전 분리 (절대 전체 가림 방지) */
+  .player-slot.chat-mode-dock:not(.chat-layout-row) .slot-chat-column {
+    flex: 0 0 38% !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: 38% !important;
+    min-height: 120px !important;
+    max-height: 45% !important;
+    position: relative !important;
+    border-left: none !important;
+    border-top: 1px solid var(--border-color) !important;
+  }
+
+  .player-slot.chat-mode-dock.chat-layout-row .slot-chat-column {
+    flex: 0 0 32% !important;
+    width: 32% !important;
+    min-width: 180px !important;
+    max-width: 280px !important;
+    height: 100% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    position: relative !important;
+    border-top: none !important;
+    border-left: 1px solid var(--border-color) !important;
+  }
+
+  /* 도킹 모드에서는 오버레이 전용 버튼(투명도, 좌/우 이동) 완전 숨김 */
+  .player-slot.chat-mode-dock .slot-chat-mob-btn.is-overlay-only {
+    display: none !important;
+  }
+
+  .slot-chat-mob-btn.slot-chat-font-btn {
+    min-width: 30px !important;
+    padding: 0 5px !important;
+    font-size: 10.5px !important;
+    letter-spacing: -0.02em !important;
+  }
+
+  /* 모바일 유튜브 전용 3탭 패널 (댓글 / 세부정보 / 관련영상) */
+  .slot-yt-mob-tabs {
+    display: flex !important;
+    align-items: stretch !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
+    background: rgba(12, 16, 24, 0.92) !important;
+    flex-shrink: 0 !important;
+  }
+
+  .slot-yt-mob-tab {
+    flex: 1 1 0 !important;
+    min-height: 34px !important;
+    border: none !important;
+    border-bottom: 2px solid transparent !important;
+    background: transparent !important;
+    color: #94a3b8 !important;
+    font-size: 11.5px !important;
+    font-weight: 700 !important;
+    cursor: pointer !important;
+  }
+
+  .slot-yt-mob-tab.active {
+    color: #00ffa3 !important;
+    border-bottom-color: #00ffa3 !important;
+    background: rgba(0, 255, 163, 0.08) !important;
+  }
+
+  .slot-yt-mob-info-card {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+    padding: 4px 2px !important;
+  }
+
+  .slot-yt-mob-info-title {
+    font-size: 13px !important;
+    font-weight: 800 !important;
+    color: #f8fafc !important;
+    line-height: 1.35 !important;
+  }
+
+  .slot-yt-mob-info-channel {
+    display: inline-flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    align-self: flex-start !important;
+    min-height: 32px !important;
+    padding: 0 10px !important;
+    border-radius: 999px !important;
+    border: 1px solid rgba(255, 255, 255, 0.18) !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #f1f5f9 !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+  }
+
+  .slot-yt-mob-info-stats {
+    font-size: 11px !important;
+    color: #94a3b8 !important;
+  }
+
+  .slot-yt-mob-info-desc {
+    font-size: 12px !important;
+    line-height: 1.5 !important;
+    color: #cbd5e1 !important;
+    white-space: pre-wrap !important;
+    word-break: break-word !important;
+  }
+
+  .slot-yt-mob-rel-list {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 8px !important;
+  }
+
+  .slot-yt-mob-rel-item {
+    display: flex !important;
+    align-items: center !important;
+    gap: 8px !important;
+    padding: 4px !important;
+    border-radius: 8px !important;
+    background: rgba(255, 255, 255, 0.05) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+  }
+
+  .slot-yt-mob-rel-thumb {
+    position: relative !important;
+    width: 88px !important;
+    height: 50px !important;
+    border-radius: 6px !important;
+    overflow: hidden !important;
+    flex-shrink: 0 !important;
+    background: #000 !important;
+  }
+
+  .slot-yt-mob-rel-thumb img {
+    width: 100% !important;
+    height: 100% !important;
+    object-fit: cover !important;
+  }
+
+  .slot-yt-mob-rel-dur {
+    position: absolute !important;
+    right: 3px !important;
+    bottom: 3px !important;
+    padding: 1px 4px !important;
+    border-radius: 3px !important;
+    background: rgba(0, 0, 0, 0.78) !important;
+    color: #fff !important;
+    font-size: 9.5px !important;
+    font-weight: 700 !important;
+  }
+
+  .slot-yt-mob-rel-info {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 2px !important;
+  }
+
+  .slot-yt-mob-rel-title {
+    font-size: 11.5px !important;
+    font-weight: 700 !important;
+    color: #f1f5f9 !important;
+    display: -webkit-box !important;
+    -webkit-line-clamp: 2 !important;
+    -webkit-box-orient: vertical !important;
+    overflow: hidden !important;
+    line-height: 1.3 !important;
+  }
+
+  .slot-yt-mob-rel-ch {
+    font-size: 10.5px !important;
+    color: #94a3b8 !important;
+    white-space: nowrap !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+  }
+
+  .slot-yt-mob-rel-add {
+    width: 30px !important;
+    height: 30px !important;
+    border-radius: 7px !important;
+    border: 1px solid rgba(255, 255, 255, 0.16) !important;
+    background: rgba(255, 255, 255, 0.08) !important;
+    color: #e2e8f0 !important;
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    flex-shrink: 0 !important;
+  }
+
+  /* 5-B. Overlay(반투명 오버레이) 모드: 컨트롤 기본 숨김 + 탭 시 4초간 표시 */
+  .player-slot.chat-mode-overlay .slot-chat-column.is-mob-overlay {
+    position: absolute !important;
+    z-index: 22 !important;
+    pointer-events: auto !important;
+    border: 1px solid rgba(255, 255, 255, 0.14) !important;
+    box-shadow: none !important;
+    display: flex !important;
+    flex-direction: column !important;
+    overflow: hidden !important;
+    flex: none !important;
+  }
+
+  .slot-chat-column.is-mob-overlay:not(.chat-controls-active) .slot-chat-header,
+  .slot-chat-column.is-mob-overlay:not(.chat-controls-active) .slot-yt-mob-tabs {
+    display: none !important;
+    height: 0 !important;
+    min-height: 0 !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+    overflow: hidden !important;
+  }
+
+  .slot-chat-column.is-mob-overlay.chat-controls-active .slot-chat-header {
+    display: flex !important;
+    height: auto !important;
+    min-height: 32px !important;
+    opacity: 1 !important;
+    pointer-events: auto !important;
+  }
+
+  .player-slot.chat-mode-overlay.chat-layout-row .slot-chat-column.is-mob-overlay {
+    right: 8px !important;
+    bottom: 8px !important;
+    left: auto !important;
+    top: auto !important;
+    width: 32% !important;
+    min-width: 175px !important;
+    max-width: 260px !important;
+    height: auto !important;
+    max-height: 48% !important;
+    border-radius: 10px !important;
+  }
+
+  .player-slot.chat-mode-overlay:not(.chat-layout-row) .slot-chat-column.is-mob-overlay {
+    left: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    top: auto !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: 36% !important;
+    border-radius: 10px 10px 0 0 !important;
+  }
+
+  .player-slot.chat-mode-overlay .slot-chat-column.is-mob-overlay.chat-overlay-left {
+    left: 8px !important;
+    right: auto !important;
+  }
+
+  .player-slot.chat-mode-overlay .slot-chat-column.is-mob-overlay.chat-overlay-right {
+    right: 8px !important;
+    left: auto !important;
+  }
+
+  .player-slot.chat-mode-overlay:not(.chat-layout-row) .slot-chat-column.is-mob-overlay.chat-overlay-left,
+  .player-slot.chat-mode-overlay:not(.chat-layout-row) .slot-chat-column.is-mob-overlay.chat-overlay-right {
+    width: min(82%, 320px) !important;
+    border-radius: 10px !important;
+    bottom: 6px !important;
+  }
+
+  .slot-chat-column.is-mob-overlay[data-chat-opacity="low"] {
+    background: linear-gradient(to top, rgba(10, 13, 20, 0.48), rgba(10, 13, 20, 0.14)) !important;
+  }
+
+  .slot-chat-column.is-mob-overlay[data-chat-opacity="med"] {
+    background: linear-gradient(to top, rgba(10, 13, 20, 0.68), rgba(10, 13, 20, 0.28)) !important;
+  }
+
+  .slot-chat-column.is-mob-overlay[data-chat-opacity="high"] {
+    background: linear-gradient(to top, rgba(10, 13, 20, 0.88), rgba(10, 13, 20, 0.56)) !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .slot-chat-header {
+    background: transparent !important;
+    border-bottom: none !important;
+    padding: 3px 4px !important;
+    height: auto !important;
+    min-height: 28px !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    flex-wrap: wrap !important;
+    justify-content: flex-end !important;
+    pointer-events: auto !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .slot-chat-header > span {
+    display: none !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .slot-chat-mob-ctrls {
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    flex-wrap: wrap !important;
+    justify-content: flex-end !important;
+    gap: 4px !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .slot-chat-mob-btn {
+    min-width: 26px !important;
+    min-height: 26px !important;
+    height: 26px !important;
+    padding: 0 5px !important;
+    font-size: 11px !important;
+    border-radius: 7px !important;
+    background: rgba(12, 16, 24, 0.72) !important;
+  }
+
+  /* 슬롯 UI 활성/유휴 상태에 따른 오버레이 채팅 하단 오프셋 자동 조정 (하단 바 겹침 방지) */
+  .player-slot.chat-mode-overlay .slot-chat-column.is-mob-overlay {
+    transition: bottom 0.18s ease !important;
+  }
+
+  .player-slot.chat-mode-overlay:not(.is-ui-idle) .slot-chat-column.is-mob-overlay {
+    bottom: 52px !important;
+  }
+
+  .player-slot.chat-mode-overlay.is-yt-slot:not(.is-ui-idle) .slot-chat-column.is-mob-overlay,
+  .player-slot.chat-mode-overlay.is-vod-slot:not(.is-ui-idle) .slot-chat-column.is-mob-overlay {
+    bottom: 84px !important;
+  }
+
+  .player-slot.chat-mode-overlay.is-ui-idle .slot-chat-column.is-mob-overlay {
+    bottom: 8px !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .slot-chat-messages {
+    background: transparent !important;
+    pointer-events: auto !important;
+    touch-action: pan-y !important;
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95) !important;
+    padding: 6px 8px !important;
+  }
+
+  .slot-chat-column.is-mob-overlay .chat-scroll-bottom-toast {
+    display: none !important;
+  }
+
+  /* 5-C. 가로모드 카드 그리드 최적화 */
   @media (orientation: landscape) {
     .lives-grid,
     .vods-grid,
@@ -1569,125 +2283,135 @@
     .channel-search-grid {
       grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)) !important;
     }
-
-    #multiview-tab.active {
-      display: flex !important;
-      flex-direction: column !important;
-      padding: 4px !important;
-      overflow: hidden !important;
-      height: 100% !important;
-    }
-
-    html.mv-landscape-immersive:not(.mv-landscape-controls-visible) #mvMobileToolbar,
-    html.mv-landscape-immersive:not(.mv-landscape-controls-visible) header {
-      display: none !important;
-    }
-
-    html.mv-landscape-immersive:not(.mv-landscape-controls-visible) .mv-landscape-reveal-btn {
-      display: inline-flex !important;
-      align-items: center !important;
-      gap: 4px !important;
-      position: fixed !important;
-      top: auto !important;
-      bottom: 8px !important;
-      left: 50% !important;
-      transform: translateX(-50%) !important;
-      z-index: 420 !important;
-      height: 26px !important;
-      padding: 0 14px !important;
-      border-radius: 999px !important;
-      background: rgba(11, 15, 22, 0.72) !important;
-      border: 1px solid rgba(255, 255, 255, 0.22) !important;
-      color: #e2e8f0 !important;
-      font-size: 11px !important;
-      font-weight: 700 !important;
-    }
-
-    html.mv-landscape-immersive.mv-landscape-controls-visible #mvMobileToolbar {
-      position: fixed !important;
-      top: 6px !important;
-      left: 8px !important;
-      right: 8px !important;
-      z-index: 450 !important;
-      background: rgba(16, 21, 31, 0.94) !important;
-    }
-
-    html.mv-landscape-immersive.mv-landscape-controls-visible header {
-      position: fixed !important;
-      bottom: 0 !important;
-      left: 0 !important;
-      right: 0 !important;
-      z-index: 450 !important;
-      background: rgba(16, 20, 29, 0.94) !important;
-    }
-
-    .multiview-container {
-      gap: 4px !important;
-    }
-
-    .multiview-workspace {
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      padding: 0 !important;
-      overflow: hidden !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-landscape,
-    .players-grid.dynamic-grid {
-      display: grid !important;
-      flex: 1 1 auto !important;
-      width: 100% !important;
-      height: 100% !important;
-      min-height: 0 !important;
-      gap: 4px !important;
-      overflow: hidden !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-landscape .player-slot {
-      display: flex !important;
-      flex-direction: column !important;
-      width: 100% !important;
-      height: 100% !important;
-      min-width: 0 !important;
-      min-height: 0 !important;
-      max-width: none !important;
-      position: relative !important;
-      border-radius: 8px !important;
-    }
-
-    .players-grid.mode-snap-grid.mode-mobile-landscape .slot-video-area {
-      width: 100% !important;
-      flex: 1 1 auto !important;
-      min-height: 0 !important;
-      min-width: 0 !important;
-      height: auto !important;
-      aspect-ratio: auto !important;
-    }
-
-    .chat-dock-panel,
-    .slot-chat-column,
-    .slot-playlist-column,
-    .slot-related-column {
-      width: 210px !important;
-      min-width: 175px !important;
-      max-width: 42% !important;
-      height: 100% !important;
-      min-height: 0 !important;
-      max-height: none !important;
-      border-top: none !important;
-      border-left: 1px solid var(--border-color) !important;
-    }
   }
 
-  /* 슬롯 하단 오버레이 컨트롤바 반응형 압축 */
+  /* 슬롯 하단 오버레이 컨트롤바: 2단 여유 공간 + 핵심 버튼만 유지 */
   .slot-overlay-bottom {
-    padding: 4px 6px !important;
-    gap: 3px !important;
+    position: absolute !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    z-index: 16 !important;
+    padding: 6px 10px 8px !important;
+    gap: 4px !important;
+    background: linear-gradient(to top, rgba(8, 10, 16, 0.85), transparent) !important;
+    opacity: 1 !important;
+    transition: opacity 0.2s ease !important;
+  }
+
+  .slot-seekbar-row {
+    width: 100% !important;
+    min-height: 28px !important;
+    display: flex !important;
+    align-items: center !important;
   }
 
   .slot-ctrls-row {
-    flex-wrap: wrap !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+  }
+
+  .slot-ctrls-left,
+  .slot-ctrls-right {
+    display: flex !important;
+    align-items: center !important;
+    gap: 6px !important;
+    min-width: 0 !important;
+    flex-shrink: 1 !important;
+  }
+
+  .player-slot.slot-size-compact .slot-overlay-bottom {
+    padding: 4px 6px 5px !important;
+  }
+
+  .player-slot.slot-size-compact .slot-ctrls-row,
+  .player-slot.slot-size-compact .slot-ctrls-left,
+  .player-slot.slot-size-compact .slot-ctrls-right {
     gap: 4px !important;
+  }
+
+  .player-slot.slot-size-compact .slot-overlay-bottom .slot-ctrl-btn,
+  .player-slot.slot-size-compact .slot-overlay-bottom .slot-live-status-btn,
+  .player-slot.slot-size-compact .slot-mob-btn {
+    min-width: 28px !important;
+    min-height: 28px !important;
+    width: 28px !important;
+    height: 28px !important;
+    padding: 0 4px !important;
+  }
+
+  .player-slot.slot-size-compact .slot-vod-time {
+    font-size: 10px !important;
+    white-space: nowrap !important;
+  }
+
+  .player-slot.slot-size-tiny .slot-overlay-bottom {
+    padding: 3px 4px 4px !important;
+  }
+
+  .player-slot.slot-size-tiny .slot-ctrls-row,
+  .player-slot.slot-size-tiny .slot-ctrls-left,
+  .player-slot.slot-size-tiny .slot-ctrls-right {
+    gap: 2px !important;
+  }
+
+  .player-slot.slot-size-tiny .slot-overlay-bottom .slot-ctrl-btn,
+  .player-slot.slot-size-tiny .slot-overlay-bottom .slot-live-status-btn,
+  .player-slot.slot-size-tiny .slot-mob-btn {
+    min-width: 24px !important;
+    min-height: 24px !important;
+    width: 24px !important;
+    height: 24px !important;
+    padding: 0 3px !important;
+  }
+
+  .player-slot.slot-size-tiny .slot-seek-step-btn,
+  .player-slot.slot-size-tiny .slot-vod-time {
+    display: none !important;
+  }
+
+  .players-grid.mode-mob-grid_3x2,
+  .players-grid.mode-mob-grid_2x3,
+  .players-grid.mode-mob-grid_3x3,
+  .players-grid.mode-mob-main_1,
+  .players-grid.mode-mob-main_2,
+  .players-grid.mode-mob-main_3 {
+    gap: 3px !important;
+  }
+
+  .slot-overlay-bottom .slot-ctrl-btn,
+  .slot-overlay-bottom .slot-live-status-btn {
+    min-width: 36px !important;
+    min-height: 36px !important;
+    padding: 0 8px !important;
+  }
+
+  .slot-overlay-bottom .slot-volume-slider,
+  .slot-overlay-bottom .slot-vol-pct-inline,
+  .slot-overlay-bottom .slot-solo-btn,
+  .slot-overlay-bottom .slot-quality-select,
+  .slot-overlay-bottom .slot-yt-toggle-btn,
+  .slot-overlay-bottom [id^="slot-rel-btn-"],
+  .slot-overlay-bottom [id^="slot-pl-btn-"] {
+    display: none !important;
+  }
+
+  .slot-overlay-bottom [id^="slot-chat-toggle-btn-"] {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+  }
+
+  .slot-overlay-bottom [id^="slot-chat-toggle-btn-"].active {
+    color: #00ffa3 !important;
+    background: rgba(0, 255, 163, 0.18) !important;
+    border-color: rgba(0, 255, 163, 0.45) !important;
   }
 
   .slot-ctrls-center {
@@ -1777,22 +2501,96 @@
   .channel-hero-banner {
     padding: 12px !important;
     margin-bottom: 14px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  .channel-hero-banner > div {
+    gap: 12px !important;
+    align-items: center !important;
+    flex-wrap: nowrap !important;
   }
 
   .channel-hero-banner > div > div {
     min-width: 0 !important;
-    width: 100% !important;
+    flex: 1 1 0 !important;
+    width: auto !important;
   }
 
   .channel-hero-avatar {
     width: 56px !important;
     height: 56px !important;
+    flex-shrink: 0 !important;
+  }
+
+  #channelHeroName {
+    font-size: 17px !important;
+    line-height: 1.25 !important;
+    word-break: break-word !important;
+  }
+
+  #channelHeroMeta {
+    gap: 8px 12px !important;
+    font-size: 12px !important;
+    align-items: center !important;
+    line-height: 1.3 !important;
   }
 
   #channelLivePlayerSection > div:first-child {
     flex-wrap: wrap !important;
     gap: 8px !important;
     padding: 8px 10px !important;
+    align-items: center !important;
+  }
+
+  .yt-channel-banner {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    align-items: center !important;
+    gap: 10px !important;
+    padding: 12px !important;
+  }
+
+  .yt-channel-banner-avatar {
+    width: 48px !important;
+    height: 48px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .yt-channel-banner-info {
+    flex: 1 1 0 !important;
+    min-width: 0 !important;
+  }
+
+  .yt-channel-banner-info > div {
+    flex-wrap: wrap !important;
+    gap: 6px !important;
+  }
+
+  #ytChannelBannerTitle {
+    font-size: 15.5px !important;
+    line-height: 1.25 !important;
+    word-break: break-word !important;
+  }
+
+  .yt-badge-channel-pinned {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+
+  .btn-multiview-send {
+    background: rgba(0, 255, 163, 0.14) !important;
+    border: 1px solid rgba(0, 255, 163, 0.42) !important;
+    color: #00ffa3 !important;
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+  }
+
+  .btn-multiview-send:hover,
+  .btn-multiview-send:active {
+    background: rgba(0, 255, 163, 0.28) !important;
+    color: #ffffff !important;
   }
 
   .yt-channels-row {
@@ -2239,8 +3037,7 @@ html.is-android-apk .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-
   max-height: 0;
   opacity: 0;
   overflow: hidden;
-  background: rgba(11, 14, 20, 0.95);
-  backdrop-filter: blur(12px);
+  background: rgba(11, 14, 20, 0.96);
   border-bottom: 1px solid transparent;
   box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
   transition: max-height 0.22s ease, opacity 0.18s ease, border-color 0.18s ease;
@@ -2534,8 +3331,7 @@ html.is-android-apk .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-
   z-index: 35;
   min-width: 186px;
   max-width: 78vw;
-  background: rgba(15, 20, 30, 0.96);
-  backdrop-filter: blur(12px);
+  background: rgba(15, 20, 30, 0.97);
   border: 1px solid rgba(255, 255, 255, 0.16);
   border-radius: 12px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.75);
@@ -2618,7 +3414,6 @@ html.is-android-apk .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-
   display: none;
   flex-direction: column;
   background: rgba(15, 20, 30, 0.97);
-  backdrop-filter: blur(14px);
   z-index: 40;
   position: absolute;
   left: 0;
@@ -2778,4 +3573,653 @@ html.is-android-apk .players-grid.mode-snap-grid:not(.edit-mode-active) .resize-
     right: 64px;
     bottom: 28px;
   }
+}
+
+/* ================= Batch 3.5: Desktop Isolation + In-Slot Quick Menu ================= */
+.slot-body-row {
+  display: contents;
+}
+
+.slot-chat-mob-ctrls {
+  display: none;
+}
+
+.mv-slot-quick-menu {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: rgba(10, 14, 22, 0.92);
+  overflow-y: auto;
+}
+
+.mv-slot-quick-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  background: rgba(0, 0, 0, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.mv-slot-quick-menu.is-floating-modal {
+  position: relative;
+  inset: auto;
+  width: min(360px, 100%);
+  max-height: 82vh;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.65);
+}
+
+.mv-slot-quick-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+
+.mv-slot-quick-title {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.mv-slot-quick-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 38px;
+  min-height: 38px;
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f1f5f9;
+  flex-shrink: 0;
+}
+
+.mv-slot-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mv-slot-quick-grid.mv-slot-quick-grid-2x2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.mv-slot-quick-tile {
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: center;
+  cursor: pointer;
+}
+
+.mv-slot-quick-vol-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.mv-slot-quick-mute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.09);
+  color: #f1f5f9;
+  flex-shrink: 0;
+}
+
+.mv-slot-quick-mute-btn.is-muted {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.18);
+}
+
+.mv-slot-quick-vol-row .mv-mob-slider {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.mv-slot-quick-qual-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  justify-content: flex-end;
+}
+
+.mv-slot-qual-chip {
+  min-height: 30px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.mv-slot-qual-chip.active {
+  background: rgba(0, 255, 163, 0.18);
+  border-color: rgba(0, 255, 163, 0.5);
+  color: #00ffa3;
+}
+
+.mv-slot-abr-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 4px 9px;
+  border-radius: 999px;
+}
+
+/* Mobile audio mixer [M] mute buttons & platform [S]/[M] alignment */
+.mv-mob-mute-sq {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.mv-mob-mute-sq.active {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.mv-mob-master-item .mv-mob-solo-sq,
+.mv-mob-master-item .mv-mob-mute-sq {
+  width: 28px;
+  min-width: 28px;
+  height: 28px;
+}
+
+/* YouTube transparent interaction guard (mobile only, prevents native iframe UI takeover) */
+.yt-touch-guard {
+  display: none;
+}
+
+html.is-mobile-ui .player-slot.is-yt-slot .yt-touch-guard {
+  display: block;
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  background: transparent;
+}
+
+html.is-mobile-ui .player-slot.yt-guard-passthrough .yt-touch-guard {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.mv-slot-quick-tile.is-active {
+  background: rgba(0, 255, 163, 0.16);
+  border-color: rgba(0, 255, 163, 0.48);
+  color: #00ffa3;
+}
+
+.mv-slot-quick-tile.is-danger-active {
+  background: rgba(239, 68, 68, 0.22);
+  border-color: rgba(239, 68, 68, 0.55);
+  color: #fca5a5;
+}
+
+.mv-slot-quick-tile.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mv-slot-quick-qual-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  min-height: 44px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.mv-slot-quick-qual-row .mv-mob-qual-select {
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: #0f1520;
+  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+html.is-mobile-ui .mv-mob-preset-opt,
+html.is-mobile-ui .mv-mob-danger-btn {
+  min-height: 44px !important;
+}
+
+/* ================= Batch 4.5: Duplicate Highlight & Swipe Volume HUD ================= */
+@keyframes mvDupPulse {
+  0% { box-shadow: 0 0 0 0 rgba(0, 255, 163, 0.85); }
+  50% { box-shadow: 0 0 0 4px rgba(0, 255, 163, 0.65); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 255, 163, 0); }
+}
+
+.player-slot.slot-dup-highlight {
+  animation: mvDupPulse 0.6s ease 2 !important;
+  outline: 2px solid #00ffa3 !important;
+  outline-offset: -2px !important;
+}
+
+.slot-vol-gesture-strip {
+  display: none;
+}
+
+html.is-mobile-ui .players-grid.is-single-mobile-view .player-slot .slot-vol-gesture-strip {
+  display: block;
+  position: absolute;
+  top: 40px;
+  right: 0;
+  bottom: 58px;
+  width: 35%;
+  z-index: 14;
+  touch-action: pan-x;
+  background: transparent;
+}
+
+html.is-mobile-ui .players-grid.is-single-mobile-view .player-slot.is-yt-slot .slot-vol-gesture-strip {
+  width: 35%;
+  bottom: 78px;
+}
+
+.mv-swipe-vol-hud {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  transform: translateY(-50%);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px;
+  border-radius: 999px;
+  background: rgba(10, 14, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f8fafc;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.mv-swipe-vol-hud.visible {
+  opacity: 1;
+}
+
+.mv-swipe-vol-track {
+  width: 6px;
+  height: 92px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.mv-swipe-vol-fill {
+  width: 100%;
+  background: #00ffa3;
+  border-radius: 999px;
+}
+
+.mv-swipe-vol-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mv-swipe-vol-pct {
+  font-size: 11px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+
+/* APK-only PiP Mode Settings Segmented Toggle */
+html.is-android-apk .apk-pip-seg-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 10px;
+  padding: 4px;
+}
+
+html.is-android-apk .apk-pip-seg-btn {
+  min-height: 40px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+html.is-android-apk .apk-pip-seg-btn.active {
+  background: rgba(0, 255, 163, 0.16);
+  border-color: rgba(0, 255, 163, 0.55);
+  color: #00ffa3;
+}
+
+/* ================= Android System PiP Mode (Unified, ID-Scoped, multi / single modes) ================= */
+html.is-android-pip,
+html.is-android-pip body,
+html.is-android-pip main,
+html.is-android-pip #multiview-tab,
+html.is-android-pip #multiview-tab .multiview-container,
+html.is-android-pip #multiview-tab .multiview-workspace {
+  display: block !important;
+  visibility: visible !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  background: #000 !important;
+}
+
+html.is-android-pip #multiview-tab {
+  pointer-events: auto !important;
+}
+
+html.is-android-pip header,
+html.is-android-pip #mobileVaultHeader,
+html.is-android-pip main > .tab-pane:not(#multiview-tab),
+html.is-android-pip .app-header,
+html.is-android-pip .nav-tabs,
+html.is-android-pip .nav-bar,
+html.is-android-pip .mv-toolbar,
+html.is-android-pip #multiviewToolbar,
+html.is-android-pip #mvMobileToolbar,
+html.is-android-pip #mvMenuRevealBtn,
+html.is-android-pip #mvMobileFloatingMenuBtn,
+html.is-android-pip #mvMobileBottomBar,
+html.is-android-pip #mvMobileSheetBackdrop,
+html.is-android-pip .mv-mobile-sheet,
+html.is-android-pip #mvMobileTouchLockOverlay,
+html.is-android-pip .mv-split-divider,
+html.is-android-pip .mv-mobile-split-divider,
+html.is-android-pip #slotSelectionBanner,
+html.is-android-pip #apkUpdateBanner,
+html.is-android-pip #toastContainer,
+html.is-android-pip #headerRecordingPopup,
+html.is-android-pip .mv-slot-quick-menu,
+html.is-android-pip .mv-slot-quick-modal-backdrop,
+html.is-android-pip .modal-overlay {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* Common inner overlay/chrome hide rules for both multi and single PiP modes */
+html.is-android-pip #playersGrid .player-slot .slot-empty-wrapper,
+html.is-android-pip #playersGrid .player-slot .slot-mobile-header,
+html.is-android-pip #playersGrid .player-slot .slot-mobile-header *,
+html.is-android-pip #playersGrid .player-slot.is-ui-idle .slot-mobile-header,
+html.is-android-pip #playersGrid .player-slot.is-ui-idle .slot-mob-hdr-left,
+html.is-android-pip #playersGrid .player-slot.is-ui-idle .slot-mob-btn,
+html.is-android-pip #playersGrid .player-slot .yt-touch-guard,
+html.is-android-pip #playersGrid .player-slot .slot-header,
+html.is-android-pip #playersGrid .player-slot .slot-controls,
+html.is-android-pip #playersGrid .player-slot .slot-overlay,
+html.is-android-pip #playersGrid .player-slot .slot-overlay-top,
+html.is-android-pip #playersGrid .player-slot .slot-overlay-bottom,
+html.is-android-pip #playersGrid .player-slot .slot-audio-pill-group,
+html.is-android-pip #playersGrid .player-slot .slot-main-pin-badge,
+html.is-android-pip #playersGrid .player-slot .slot-vol-gesture-strip,
+html.is-android-pip #playersGrid .player-slot .mv-swipe-vol-hud,
+html.is-android-pip #playersGrid .player-slot .slot-chat-wrapper,
+html.is-android-pip #playersGrid .player-slot .slot-chat-column,
+html.is-android-pip #playersGrid .player-slot .slot-playlist-wrapper,
+html.is-android-pip #playersGrid .player-slot .slot-playlist-column,
+html.is-android-pip #playersGrid .player-slot .slot-related-wrapper,
+html.is-android-pip #playersGrid .player-slot .slot-related-column,
+html.is-android-pip #playersGrid .player-slot .slot-resize-handle,
+html.is-android-pip #playersGrid .player-slot .resize-handle,
+html.is-android-pip #playersGrid .player-slot .slot-vod-controls,
+html.is-android-pip #playersGrid .player-slot .slot-yt-controls,
+html.is-android-pip #playersGrid .player-slot .slot-yt-subtitle-overlay,
+html.is-android-pip #playersGrid .player-slot .slot-yt-endscreen,
+html.is-android-pip #playersGrid .player-slot .slot-volume-osd,
+html.is-android-pip #playersGrid .player-slot .slot-error-overlay,
+html.is-android-pip #playersGrid .player-slot .mv-slot-quick-menu {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+/* ---- Mode: multi (default) — preserve inline grid-template & slot grid-column/row ---- */
+html.is-android-pip.pip-mode-multi #playersGrid {
+  display: grid !important;
+  visibility: visible !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  gap: 1px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: none !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  background: #000 !important;
+}
+
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot {
+  display: block !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  contain: none !important;
+  transform: none !important;
+  overflow: hidden !important;
+  background: #000 !important;
+}
+
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot .slot-body-row,
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot .slot-video-area,
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot .video-container,
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot .slot-video-container,
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot video,
+html.is-android-pip.pip-mode-multi #playersGrid .player-slot iframe {
+  display: block !important;
+  position: relative !important;
+  inset: auto !important;
+  flex: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  object-fit: contain !important;
+  background: #000 !important;
+}
+
+/* ---- Mode: single — zoom 1 target slot to full 100vw x 100vh ---- */
+html.is-android-pip.pip-mode-single #playersGrid {
+  display: block !important;
+  visibility: visible !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  gap: 0 !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  background: #000 !important;
+}
+
+/* Only hide non-target slots AFTER a valid DOM target slot has been marked (.has-pip-target) */
+html.is-android-pip.pip-mode-single.has-pip-target #playersGrid .player-slot:not(.is-pip-target):not(.pip-primary-slot) {
+  display: none !important;
+}
+
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot {
+  display: block !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  min-width: 100vw !important;
+  min-height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  border-radius: 0 !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  background: #000 !important;
+}
+
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target .slot-body-row,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target .slot-video-area,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target .video-container,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target .slot-video-container,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot .slot-body-row,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot .slot-video-area,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot .video-container,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot .slot-video-container {
+  display: block !important;
+  position: relative !important;
+  inset: auto !important;
+  flex: none !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  border: none !important;
+  overflow: hidden !important;
+  transform: none !important;
+  contain: none !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  background: #000 !important;
+}
+
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target video,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.is-pip-target iframe,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot video,
+html.is-android-pip.pip-mode-single #playersGrid .player-slot.pip-primary-slot iframe {
+  display: block !important;
+  position: relative !important;
+  inset: auto !important;
+  width: 100% !important;
+  height: 100% !important;
+  opacity: 1 !important;
+  visibility: visible !important;
+  object-fit: contain !important;
+  background: #000 !important;
 }

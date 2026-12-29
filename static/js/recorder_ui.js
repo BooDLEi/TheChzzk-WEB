@@ -230,21 +230,64 @@ class RecorderUI {
         this.closeHeaderPopup();
       }
     });
+
+    // Android APK 네이티브 녹화 상태 이벤트 구독 (C-02: 즉시 UI 동기화 + 멀티뷰 슬롯 동기화)
+    if (window.AndroidChzzk && typeof window.addAndroidEventListener === 'function') {
+      this._unsubAndroidRec = window.addAndroidEventListener((evt) => {
+        if (!evt || evt.type !== 'RECORDER_UPDATED') return;
+        this.loadJobs();
+        const act = evt.payload && evt.payload.action;
+        const job = evt.payload && evt.payload.job;
+        if (job && window.multiview && typeof window.multiview.syncRecordingJobState === 'function') {
+          window.multiview.syncRecordingJobState(job);
+        }
+        if (act === 'completed' || act === 'error') {
+          this.loadRecordings().then(() => this.render());
+          if (act === 'completed' && window.editorUI && typeof window.editorUI.loadSources === 'function') {
+            window.editorUI.loadSources();
+          }
+        }
+      });
+    }
+
+    // 모바일 웹/APK 화면 복귀 시 즉시 활성 상태 동기화
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      const isStatic = Boolean(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb());
+      if (!isStatic) return;
+      const hasActive = Array.isArray(this.jobs) && this.jobs.some(j => j.status === 'recording' || j.status === 'paused' || j.status === 'finalizing');
+      const isVisibleUi = this.isHeaderPopupOpen || (window.app && window.app.currentTab === 'recorder');
+      if (hasActive || isVisibleUi) {
+        this.loadJobs();
+      }
+    });
   }
 
   startPolling() {
     if (this.pollInterval) clearInterval(this.pollInterval);
     this._idlePollTick = 0;
+    const isStatic = Boolean(window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb());
+    const isApk = Boolean(window.AndroidChzzk);
+    const intervalMs = (isStatic && isApk) ? 5000 : 2500;
+
     this.pollInterval = setInterval(() => {
-      if (window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) return;
       const hasActive = Array.isArray(this.jobs) && this.jobs.some(j => j.status === 'recording' || j.status === 'paused' || j.status === 'finalizing');
       const isVisibleUi = this.isHeaderPopupOpen || (window.app && window.app.currentTab === 'recorder');
+
+      if (isStatic) {
+        // 정적 웹/APK: 화면이 보이는 동안 활성 녹화가 있거나 팝업/보관함이 열려 있을 때만 폴링 (배터리 절약)
+        if (document.visibilityState === 'visible' && (hasActive || isVisibleUi)) {
+          this.loadJobs();
+        }
+        return;
+      }
+
+      // PC 클라이언트: 기존 동작 유지
       this._idlePollTick = (this._idlePollTick + 1) % 6;
-      // Poll every 2.5s only when recording/finalizing or popup/tab open; otherwise every 15s
       if (hasActive || isVisibleUi || this._idlePollTick === 0) {
         this.loadJobs();
       }
-    }, 2500);
+    }, intervalMs);
   }
 
   async loadData() {
@@ -394,7 +437,7 @@ class RecorderUI {
           <button class="btn btn-sm btn-danger" onclick="window.recorderUI.stopJob('${j.jobId}')" title="녹화 중지 및 MP4 저장" style="display:inline-flex;align-items:center;gap:4px;">${REC_SVGS.stop}<span>정지</span></button>
         `;
       } else if (j.status === 'finalizing') {
-        statusHtml = `<span style="color: #38bdf8; font-weight: 800; display:inline-flex;align-items:center;gap:4px;">${REC_SVGS.clock}<span>MP4 변환 중...</span></span>`;
+        statusHtml = `<span style="color: #38bdf8; font-weight: 800; display:inline-flex;align-items:center;gap:4px;">${REC_SVGS.clock}<span>MP4 병합 중</span></span>`;
         actionButtons = `<span style="font-size: 11px; color: var(--text-muted);">저장 처리 중</span>`;
       } else if (j.status === 'completed') {
         statusHtml = `<span style="color: #00ffa3; font-weight: 800; display:inline-flex;align-items:center;gap:4px;">${REC_SVGS.check}<span>녹화 완료</span></span>`;

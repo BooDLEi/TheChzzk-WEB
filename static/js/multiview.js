@@ -10,6 +10,8 @@ const ICONS = {
   close: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   fullscreen: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
   rewind10: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 19 2 12 11 5 11 19"/><polygon points="22 19 13 12 22 5 22 19"/></svg>`,
+  forward10: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 19 22 12 13 5 13 19"/><polygon points="2 19 11 12 2 5 2 19"/></svg>`,
+  channelNav: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
   recordDot: `<svg width="12" height="12" viewBox="0 0 24 24" fill="#ef4444"><circle cx="12" cy="12" r="10"/></svg>`,
   screenRecord: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/><circle cx="12" cy="10" r="3.5" fill="#ef4444" stroke="none"/></svg>`,
   recordPause: `<svg width="12" height="12" viewBox="0 0 24 24" fill="#fbbf24"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`,
@@ -56,13 +58,47 @@ class MultiViewManager {
     this.lastFocusedMainIndex = null;
 
     // Mobile Multiview State (shared slot store & persistence with desktop)
-    this.mobilePreset = 'split_50'; // 'split_50' | 'split_65' | 'main1_sub2' | 'grid_2x2'
-    this.mobileSplitRatio = 50;     // 25..75 (%)
+    this.mobilePreset = 'split_50'; // 'split_50' | 'split_65' | 'grid_auto' | 'main_1' | 'main_2' | 'main_3' (+ legacy aliases)
+    this.mobileSplitRatio = 50;     // 20..80 (%) - 2-slot split (row on portrait, col on wide)
+    this.mobileSplitColRatio = 50;  // 20..80 (%) - column split (2x2 or wide main1_sub2)
+    this.mobileSplitRowRatio = 50;  // 20..80 (%) - row split (2x2 or portrait main1_sub2)
+    this.mobileMainRatio = 56;      // 30..75 (%) - main vs sub split ratio for main_1 / main_2 / main_3
+    this.mobileMenuHidden = false;
     this.mobileTouchLocked = false;
-    this._landscapeControlsTimer = null;
     this._mobileActionSheetSlot = null;
+    this._lastPipSlotIndex = null;
+    this._lastInteractedSlotIndex = null;
+    this._pipPausedSlotIndices = new Set();
+    this._pipMediaPausedIndices = new Set();
+    this._lastNormalGridAspect = 16 / 9;
+    try {
+      const savedChatMode = localStorage.getItem('thechzzk_mob_chat_mode');
+      this.mobileChatMode = (savedChatMode === 'dock' || savedChatMode === 'overlay') ? savedChatMode : 'overlay';
+      const savedYtPanelMode = localStorage.getItem('thechzzk_mob_yt_panel_mode');
+      this.mobileYtPanelMode = (savedYtPanelMode === 'dock' || savedYtPanelMode === 'overlay') ? savedYtPanelMode : 'dock';
+      const savedOpacity = localStorage.getItem('thechzzk_mob_chat_opacity');
+      this.mobileChatOpacity = (savedOpacity === 'low' || savedOpacity === 'med' || savedOpacity === 'high') ? savedOpacity : 'med';
+      const savedSide = localStorage.getItem('thechzzk_mob_chat_side');
+      this.mobileChatOverlaySide = (savedSide === 'left' || savedSide === 'right') ? savedSide : 'right';
+      const savedFont = parseInt(localStorage.getItem('thechzzk_mob_chat_font'), 10);
+      this.mobileChatFontSize = (Number.isFinite(savedFont) && savedFont >= 11 && savedFont <= 18) ? savedFont : 12;
+    } catch (_) {
+      this.mobileChatMode = 'overlay';
+      this.mobileYtPanelMode = 'dock';
+      this.mobileChatOpacity = 'med';
+      this.mobileChatOverlaySide = 'right';
+      this.mobileChatFontSize = 12;
+    }
+    this._slotIdleTimers = {};
+    this._ytSeekThrottle = {};
+    this._ytVolThrottle = {};
+    this._swipeVolHudTimers = {};
+    this._chatCtrlTimers = {};
+    this._activeSlotGesture = null;
+    this._slotLongPressCancels = new Set();
+    this._platformSolo = null;
 
-    // Dynamic Slots
+    // Dynamic Slots (mobile starts clean with 0 empty slots; desktop starts with 1)
     this.slotCount = 1;
     this.slots = [this.createEmptySlotState(0)];
     this.targetSlotIndex = null;
@@ -297,11 +333,18 @@ class MultiViewManager {
         return;
       }
 
-      if (data.type === 'yt_timeupdate') {
+      if (data.type === 'yt_timeupdate' || data.type === 'yt_time') {
         const wasLive = !!slot.isLive;
-        slot.isLive = !!data.isLive;
-        slot.currentTime = data.currentTime || 0;
-        slot.duration = data.duration || 0;
+        const incomingDur = Number(data.duration);
+        if (incomingDur > 0 && isFinite(incomingDur)) {
+          slot.duration = incomingDur;
+        }
+        // Prevent transient duration=0 during Shorts loop/buffer from flipping UI to LIVE
+        slot.isLive = (slot.isShort || slot.duration > 0) ? false : !!data.isLive;
+        const incomingCur = Number(data.currentTime);
+        if (isFinite(incomingCur) && incomingCur >= 0) {
+          slot.currentTime = incomingCur;
+        }
 
         if (!wasLive && slot.isLive) {
           const chatTitleEl = document.getElementById(`slot-chat-title-${slotIndex}`);
@@ -312,29 +355,46 @@ class MultiViewManager {
           if (chatBtnEl) {
             chatBtnEl.title = '유튜브 실시간 채팅 켜기/끄기 (단축키 C)';
           }
-          if (slot.chatOpen && !slot.ytLiveChatActive) {
+          if (slot.chatOpen && !slot.ytLiveChatActive && (!this.isMobileUI() || (slot.ytPanelTab || 'comments') === 'comments')) {
             this.loadYouTubeLiveChat(slotIndex);
           }
         }
 
-        const timeEl = document.getElementById(`slot-yt-time-${slotIndex}`);
-        const sliderEl = document.getElementById(`slot-yt-slider-${slotIndex}`);
-        if (timeEl) {
+        const slotElRef = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+        const timeEls = slotElRef
+          ? slotElRef.querySelectorAll(`#slot-yt-time-${slotIndex}, .slot-yt-time-sync`)
+          : [document.getElementById(`slot-yt-time-${slotIndex}`)].filter(Boolean);
+        const sliderEls = slotElRef
+          ? slotElRef.querySelectorAll(`#slot-yt-slider-${slotIndex}, .slot-yt-slider`)
+          : [document.getElementById(`slot-yt-slider-${slotIndex}`)].filter(Boolean);
+        timeEls.forEach((timeEl) => {
           if (slot.isLive) {
-            timeEl.innerHTML = '<span style="color:#ef4444;font-weight:800;display:inline-flex;align-items:center;gap:3px;"><span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span> LIVE</span>';
+            if (timeEl.dataset.isLiveUi !== '1') {
+              timeEl.dataset.isLiveUi = '1';
+              timeEl.innerHTML = '<span style="color:#ef4444;font-weight:800;display:inline-flex;align-items:center;gap:3px;"><span style="width:6px;height:6px;border-radius:50%;background:#ef4444;display:inline-block;"></span> LIVE</span>';
+            }
           } else if (slot.duration > 0) {
-            timeEl.textContent = `${this.formatSecs(slot.currentTime)} / ${this.formatSecs(slot.duration)}`;
+            const nextTxt = `${this.formatSecs(slot.currentTime)} / ${this.formatSecs(slot.duration)}`;
+            if (timeEl.dataset.isLiveUi === '1' || timeEl.textContent !== nextTxt) {
+              timeEl.dataset.isLiveUi = '0';
+              timeEl.textContent = nextTxt;
+            }
           }
-        }
-        if (sliderEl && !sliderEl._isDragging) {
+        });
+        sliderEls.forEach((sliderEl) => {
+          if (sliderEl._isDragging) return;
           if (slot.isLive) {
-            sliderEl.value = 100;
-            sliderEl.disabled = true;
+            if (!sliderEl.disabled) sliderEl.disabled = true;
+            if (Number(sliderEl.value) !== 100) sliderEl.value = 100;
           } else if (slot.duration > 0) {
-            sliderEl.disabled = false;
-            sliderEl.value = (slot.currentTime / slot.duration) * 100;
+            if (sliderEl.disabled) sliderEl.disabled = false;
+            const nextPct = Math.max(0, Math.min(100, (slot.currentTime / slot.duration) * 100));
+            const curPct = parseFloat(sliderEl.value) || 0;
+            if (Math.abs(nextPct - curPct) >= 0.2) {
+              sliderEl.value = nextPct;
+            }
           }
-        }
+        });
         if (slot.ytSubtitlesEnabled && slot.ytSubtitleCues && slot.ytSubtitleCues.length > 0) {
           this.updateYouTubeSubtitleOverlay(slotIndex);
         }
@@ -342,6 +402,8 @@ class MultiViewManager {
         const btn = document.getElementById(`slot-play-btn-${slotIndex}`);
         if (data.state === 'playing') {
           slot.isPlaying = true;
+          const slotElPlaying = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+          if (slotElPlaying) slotElPlaying.classList.remove('yt-guard-passthrough');
           if (slot.ytEnded) {
             slot.ytEnded = false;
             const endEl = document.getElementById(`slot-yt-endscreen-${slotIndex}`);
@@ -430,6 +492,13 @@ class MultiViewManager {
       } else if (data.type === 'yt_autoplay_muted') {
         slot.muted = true;
         this.updateSlotAudioUI(slotIndex);
+      } else if (data.type === 'yt_playing_started') {
+        slot.isPlaying = true;
+        const slotElPlay = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+        if (slotElPlay) slotElPlay.classList.remove('yt-guard-passthrough');
+      } else if (data.type === 'yt_tap_required' || data.type === 'yt_error') {
+        const slotElPass = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+        if (slotElPass) slotElPass.classList.add('yt-guard-passthrough');
       }
     });
 
@@ -517,7 +586,10 @@ class MultiViewManager {
         activePreset: this.activePreset || 'equal',
         autoExpandDeadSpace: Boolean(this.autoExpandDeadSpace),
         mobilePreset: this.mobilePreset || 'split_50',
-        mobileSplitRatio: Math.max(25, Math.min(75, Math.round(this.mobileSplitRatio || 50))),
+        mobileSplitRatio: Math.max(20, Math.min(80, Math.round(this.mobileSplitRatio || 50))),
+        mobileSplitColRatio: Math.max(20, Math.min(80, Math.round(this.mobileSplitColRatio || 50))),
+        mobileSplitRowRatio: Math.max(20, Math.min(80, Math.round(this.mobileSplitRowRatio || 50))),
+        mobileMainRatio: Math.max(30, Math.min(75, Math.round(this.mobileMainRatio || 56))),
         slotCount: this.slotCount,
         slots: this.slots.slice(0, this.slotCount).map(s => ({
           gx: typeof s.gx === 'number' ? s.gx : 0,
@@ -541,16 +613,40 @@ class MultiViewManager {
         return;
       }
       const data = JSON.parse(raw);
-      if (!data || typeof data !== 'object') {
-        this.computePresetLayout(this.activePreset, { preserveMainFlags: false });
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        try { localStorage.removeItem(MV_STATE_STORAGE_KEY); } catch (_) {}
+        if (this.isMobileUI()) {
+          this.slots = [];
+          this.slotCount = 0;
+        } else {
+          this.slots = [this.createEmptySlotState(0)];
+          this.slotCount = 1;
+          this.computePresetLayout(this.activePreset, { preserveMainFlags: false });
+        }
         return;
       }
       this.editMode = Boolean(data.editMode);
       this.activePreset = ['equal', '1main', '2main', '3main', 'custom'].includes(data.activePreset) ? data.activePreset : 'equal';
       this.autoExpandDeadSpace = data.autoExpandDeadSpace !== undefined ? Boolean(data.autoExpandDeadSpace) : true;
-      this.mobilePreset = ['split_50', 'split_65', 'main1_sub2', 'grid_2x2'].includes(data.mobilePreset) ? data.mobilePreset : 'split_50';
+      this.mobilePreset = ['split_50', 'split_65', 'main1_sub2', 'grid_2x2', 'grid_3x2', 'grid_3x3', 'grid_auto', 'main_1', 'main_2', 'main_3'].includes(data.mobilePreset) ? data.mobilePreset : 'split_50';
       if (typeof data.mobileSplitRatio === 'number' && isFinite(data.mobileSplitRatio)) {
-        this.mobileSplitRatio = Math.max(25, Math.min(75, Math.round(data.mobileSplitRatio)));
+        this.mobileSplitRatio = Math.max(20, Math.min(80, Math.round(data.mobileSplitRatio)));
+      }
+      if (typeof data.mobileSplitColRatio === 'number' && isFinite(data.mobileSplitColRatio)) {
+        this.mobileSplitColRatio = Math.max(20, Math.min(80, Math.round(data.mobileSplitColRatio)));
+      }
+      if (typeof data.mobileSplitRowRatio === 'number' && isFinite(data.mobileSplitRowRatio)) {
+        this.mobileSplitRowRatio = Math.max(20, Math.min(80, Math.round(data.mobileSplitRowRatio)));
+      }
+      if (typeof data.mobileMainRatio === 'number' && isFinite(data.mobileMainRatio)) {
+        this.mobileMainRatio = Math.max(30, Math.min(75, Math.round(data.mobileMainRatio)));
+      }
+
+      // On mobile/APK, never pre-populate empty dummy slots on startup
+      if (this.isMobileUI()) {
+        this.slots = [];
+        this.slotCount = 0;
+        return;
       }
 
       const savedSlots = Array.isArray(data.slots) ? data.slots : [];
@@ -585,9 +681,15 @@ class MultiViewManager {
         this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
       }
     } catch (_) {
-      this.slots = [this.createEmptySlotState(0)];
-      this.slotCount = 1;
-      this.computePresetLayout('equal', { preserveMainFlags: false });
+      try { localStorage.removeItem(MV_STATE_STORAGE_KEY); } catch (__) {}
+      if (this.isMobileUI()) {
+        this.slots = [];
+        this.slotCount = 0;
+      } else {
+        this.slots = [this.createEmptySlotState(0)];
+        this.slotCount = 1;
+        this.computePresetLayout('equal', { preserveMainFlags: false });
+      }
     }
   }
 
@@ -1051,57 +1153,490 @@ class MultiViewManager {
          || (window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches && window.innerWidth <= 1366));
   }
 
+  isMobileWideMode() {
+    return this.isMobileUI() && (window.innerWidth >= window.innerHeight || window.innerWidth >= 600);
+  }
+
   isMobilePortraitMode() {
-    return this.isMobileUI() && window.innerHeight > window.innerWidth;
+    return this.isMobileUI() && !this.isMobileWideMode();
   }
 
   isMobileLandscapeMode() {
-    return this.isMobileUI() && window.innerWidth > window.innerHeight;
+    return this.isMobileWideMode();
   }
 
   getMobilePresetLabel(preset = this.mobilePreset) {
-    const map = {
-      split_50: '상하 분할',
-      split_65: '상단 메인',
-      main1_sub2: '1메인+2열',
-      grid_2x2: '2x2 4분할'
-    };
-    return map[preset] || '상하 분할';
+    const isWide = this.isMobileWideMode();
+    const map = isWide
+      ? {
+          split_50: '좌우 50:50',
+          split_65: '좌우 65:35',
+          grid_auto: '균등 그리드',
+          main_1: '메인 1 분할',
+          main_2: '메인 2 분할',
+          main_3: '메인 3 분할',
+          main1_sub2: '메인 1 분할',
+          grid_2x2: '균등 그리드',
+          grid_3x2: '균등 그리드',
+          grid_3x3: '균등 그리드'
+        }
+      : {
+          split_50: '상하 50:50',
+          split_65: '상하 65:35',
+          grid_auto: '균등 그리드',
+          main_1: '메인 1 분할',
+          main_2: '메인 2 분할',
+          main_3: '메인 3 분할',
+          main1_sub2: '메인 1 분할',
+          grid_2x2: '균등 그리드',
+          grid_3x2: '균등 그리드',
+          grid_3x3: '균등 그리드'
+        };
+    return map[preset] || (isWide ? '좌우 50:50' : '상하 50:50');
+  }
+
+  setMobileMenuHidden(hidden) {
+    if (!this.isMobileUI()) return;
+    this.mobileMenuHidden = Boolean(hidden);
+    const inMvTab = window.app ? window.app.currentTab === 'multiview' : false;
+    document.documentElement.classList.toggle('mv-menu-hidden', Boolean(this.mobileMenuHidden && inMvTab));
+    this.updateGridLayout();
   }
 
   syncMobileModeUI() {
+    const isWide = this.isMobileWideMode();
+    const count = this.slotCount;
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const useSideMain1 = isWide && aspect >= 1.45 && count <= 6;
     const labelEl = document.getElementById('mvMobilePresetLabel');
     if (labelEl) labelEl.textContent = this.getMobilePresetLabel(this.mobilePreset);
 
-    document.querySelectorAll('#mvMobilePresetSheet .mv-mob-preset-opt').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.mobPreset === this.mobilePreset);
+    const gridAutoDesc = count <= 2
+      ? '2분할 균등 격자 배치'
+      : (count <= 4
+          ? '2x2 균등 격자 · 경계선 드래그 조절'
+          : (count <= 6
+              ? (isWide ? '3x2 균등 격자 배치' : '2x3 균등 격자 배치')
+              : '3x3 균등 격자 배치'));
+
+    const main1Desc = count <= 1
+      ? '2개 이상 열리면 메인 1 강조'
+      : (count === 2
+          ? (isWide ? '좌측 메인 1 + 우측 서브 1' : '상단 메인 1 + 하단 서브 1')
+          : (useSideMain1
+              ? `좌측 메인 1 + 우측 서브 ${count - 1}`
+              : `상단 메인 1 + 하단 서브 ${count - 1}`));
+
+    const main2Desc = count <= 2
+      ? '3개 이상 열리면 메인 2 강조'
+      : `상단 메인 2 + 하단 서브 ${count - 2}`;
+
+    const main3Desc = count <= 3
+      ? '4개 이상 열리면 메인 3 강조'
+      : `상단 메인 3 + 하단 서브 ${count - 3}`;
+
+    const presetCopy = isWide
+      ? {
+          split_50: ['좌우 50:50', '좌우 균등 분할 · 경계선 드래그 조절'],
+          split_65: ['좌우 65:35', '좌측 메인 강조 · 경계선 드래그 조절'],
+          grid_auto: ['균등 그리드', gridAutoDesc],
+          main_1: ['메인 1 분할', main1Desc],
+          main_2: ['메인 2 분할', main2Desc],
+          main_3: ['메인 3 분할', main3Desc]
+        }
+      : {
+          split_50: ['상하 50:50', '상하 균등 분할 · 경계선 드래그 조절'],
+          split_65: ['상하 65:35', '상단 메인 강조 · 경계선 드래그 조절'],
+          grid_auto: ['균등 그리드', gridAutoDesc],
+          main_1: ['메인 1 분할', main1Desc],
+          main_2: ['메인 2 분할', main2Desc],
+          main_3: ['메인 3 분할', main3Desc]
+        };
+    Object.keys(presetCopy).forEach((key) => {
+      const tEl = document.getElementById(`mvPresetTitle_${key}`);
+      const dEl = document.getElementById(`mvPresetDesc_${key}`);
+      if (tEl) tEl.textContent = presetCopy[key][0];
+      if (dEl) dEl.textContent = presetCopy[key][1];
     });
 
+    const normPreset = (p) => {
+      if (p === 'main1_sub2') return 'main_1';
+      if (p === 'grid_2x2' || p === 'grid_3x2' || p === 'grid_3x3') return 'grid_auto';
+      return p;
+    };
+    const activeKey = normPreset(this.mobilePreset);
+    document.querySelectorAll('#mvMobilePresetSheet .mv-mob-preset-opt').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.mobPreset === activeKey);
+    });
+
+    // Menus are ALWAYS visible by default on portrait, landscape, and Fold unfolded.
+    // Only hide when the user explicitly clicked [메뉴 숨김].
+    document.documentElement.classList.remove('mv-landscape-immersive', 'mv-landscape-controls-visible');
     const inMvTab = window.app ? window.app.currentTab === 'multiview' : false;
-    const isLandMv = this.isMobileLandscapeMode() && inMvTab;
-    document.documentElement.classList.toggle('mv-landscape-immersive', isLandMv);
-    if (!isLandMv) {
-      document.documentElement.classList.remove('mv-landscape-controls-visible');
-      clearTimeout(this._landscapeControlsTimer);
-    }
-    this.syncMobileSplitDivider();
+    document.documentElement.classList.toggle('mv-menu-hidden', Boolean(this.isMobileUI() && inMvTab && this.mobileMenuHidden));
+
+    this.syncMobileSplitDividers();
   }
 
-  revealLandscapeControlsTemporarily() {
-    if (!document.documentElement.classList.contains('mv-landscape-immersive')) return;
-    document.documentElement.classList.add('mv-landscape-controls-visible');
-    clearTimeout(this._landscapeControlsTimer);
-    this._landscapeControlsTimer = setTimeout(() => {
-      document.documentElement.classList.remove('mv-landscape-controls-visible');
-    }, 3600);
+  hasSlotContent(slot) {
+    return Boolean(slot && (slot.active || slot._pendingLoad || slot.channelId || slot.videoId || slot.videoNo || slot.clipUID || slot.streamUrl));
+  }
+
+  pruneEmptySlotsForMobile() {
+    if (!this.isMobileUI()) return;
+    const kept = [];
+    let removedAny = false;
+    for (let i = 0; i < this.slots.length; i++) {
+      const s = this.slots[i];
+      if (this.hasSlotContent(s)) {
+        kept.push(s);
+      } else {
+        this.destroySlotStream(s);
+        if (s.slotEl) {
+          s.slotEl.remove();
+          s.slotEl = null;
+        }
+        removedAny = true;
+      }
+    }
+    if (removedAny || kept.length !== this.slotCount) {
+      kept.forEach((s, idx) => { s.index = idx; });
+      this.slots = kept;
+      this.slotCount = kept.length;
+    }
+  }
+
+  getMaxSlots() {
+    return this.isMobileUI() ? 9 : 12;
+  }
+
+  openMobileAddStreamPicker() {
+    const activeCount = this.slots.filter(s => this.hasSlotContent(s)).length;
+    const maxSlots = this.getMaxSlots();
+    if (this.isMobileUI() && activeCount >= maxSlots) {
+      if (window.app) window.app.showToast(`모바일 멀티뷰는 최대 ${maxSlots}개까지 동시에 시청할 수 있습니다.`, 'warning');
+      return;
+    }
+    this.promptAddStream(this.slots.length, 'explore');
+  }
+
+  _buildSubRowPlacements(subCount, startRow, isNarrowPortrait) {
+    let rowSpans = [];
+    if (subCount <= 0) return { placements: [], rowCount: 0 };
+    if (subCount === 1) rowSpans = [[12]];
+    else if (subCount === 2) rowSpans = [[6, 6]];
+    else if (subCount === 3) rowSpans = [[4, 4, 4]];
+    else if (subCount === 4) rowSpans = isNarrowPortrait ? [[6, 6], [6, 6]] : [[3, 3, 3, 3]];
+    else if (subCount === 5) rowSpans = [[4, 4, 4], [6, 6]];
+    else if (subCount === 6) rowSpans = [[4, 4, 4], [4, 4, 4]];
+    else if (subCount === 7) rowSpans = [[3, 3, 3, 3], [4, 4, 4]];
+    else rowSpans = [[3, 3, 3, 3], [3, 3, 3, 3]];
+
+    const placements = [];
+    rowSpans.forEach((spans, rIdx) => {
+      let colStart = 1;
+      const rowStr = String(startRow + rIdx);
+      spans.forEach((span) => {
+        placements.push({ col: `${colStart} / span ${span}`, row: rowStr });
+        colStart += span;
+      });
+    });
+    return { placements, rowCount: rowSpans.length };
+  }
+
+  _getMobileLayoutPlan(count) {
+    const isWide = this.isMobileWideMode();
+    const rawPreset = this.mobilePreset || 'split_50';
+    const effectivePreset = rawPreset === 'main1_sub2'
+      ? 'main_1'
+      : ((rawPreset === 'grid_2x2' || rawPreset === 'grid_3x2' || rawPreset === 'grid_3x3') ? 'grid_auto' : rawPreset);
+    const r2 = Math.max(20, Math.min(80, Math.round(Number(this.mobileSplitRatio) || 50)));
+    const colR = Math.max(20, Math.min(80, Math.round(Number(this.mobileSplitColRatio) || 50)));
+    const rowR = Math.max(20, Math.min(80, Math.round(Number(this.mobileSplitRowRatio) || 50)));
+    const mainR = Math.max(30, Math.min(75, Math.round(Number(this.mobileMainRatio) || 56)));
+    const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+    const isNarrowPortrait = !isWide && window.innerWidth < 420;
+    const divPx = 12;
+
+    if (count <= 0) {
+      return { mode: 'empty', cols: '1fr', rows: '1fr', placements: [], dividers: [] };
+    }
+    if (count === 1) {
+      return {
+        mode: 'single',
+        cols: 'minmax(0, 1fr)',
+        rows: 'minmax(0, 1fr)',
+        placements: [{ col: '1', row: '1' }],
+        dividers: []
+      };
+    }
+    if (count === 2) {
+      if (isWide) {
+        return {
+          mode: 'two_wide',
+          cols: `minmax(0, ${r2}fr) ${divPx}px minmax(0, ${100 - r2}fr)`,
+          rows: 'minmax(0, 1fr)',
+          placements: [
+            { col: '1', row: '1' },
+            { col: '3', row: '1' }
+          ],
+          dividers: [
+            { id: 'mvDivPrimaryX', axis: 'x', target: 'split2', col: '2', row: '1' }
+          ]
+        };
+      }
+      return {
+        mode: 'two_portrait',
+        cols: 'minmax(0, 1fr)',
+        rows: `minmax(0, ${r2}fr) ${divPx}px minmax(0, ${100 - r2}fr)`,
+        placements: [
+          { col: '1', row: '1' },
+          { col: '1', row: '3' }
+        ],
+        dividers: [
+          { id: 'mvDivPrimaryY', axis: 'y', target: 'split2', col: '1', row: '2' }
+        ]
+      };
+    }
+
+    // Main 1 / Main 2 / Main 3 split presets (3~9 slots, gapless 12-col CSS Grid)
+    if (effectivePreset === 'main_1') {
+      const subCount = count - 1;
+      if (isWide && aspect >= 1.45 && count <= 6) {
+        const remR = 100 - mainR;
+        if (subCount <= 3) {
+          const placements = [{ col: '1', row: '1 / -1' }];
+          for (let i = 1; i <= subCount; i++) placements.push({ col: '3', row: String(i) });
+          return {
+            mode: 'main_1',
+            cols: `minmax(0, ${mainR}fr) ${divPx}px minmax(0, ${remR}fr)`,
+            rows: `repeat(${subCount}, minmax(0, 1fr))`,
+            placements,
+            dividers: [{ id: 'mvDivMainRatioX', axis: 'x', target: 'mainRatio', col: '2', row: '1 / -1' }]
+          };
+        }
+        if (subCount === 4) {
+          return {
+            mode: 'main_1',
+            cols: `minmax(0, ${mainR}fr) ${divPx}px repeat(2, minmax(0, ${remR / 2}fr))`,
+            rows: 'repeat(2, minmax(0, 1fr))',
+            placements: [
+              { col: '1', row: '1 / -1' },
+              { col: '3', row: '1' },
+              { col: '4', row: '1' },
+              { col: '3', row: '2' },
+              { col: '4', row: '2' }
+            ],
+            dividers: [{ id: 'mvDivMainRatioX', axis: 'x', target: 'mainRatio', col: '2', row: '1 / -1' }]
+          };
+        }
+        // subCount === 5 (total 6): 3 on top row + 2 on bottom row in right area
+        return {
+          mode: 'main_1',
+          cols: `minmax(0, ${mainR}fr) ${divPx}px repeat(6, minmax(0, ${remR / 6}fr))`,
+          rows: 'repeat(2, minmax(0, 1fr))',
+          placements: [
+            { col: '1', row: '1 / -1' },
+            { col: '3 / span 2', row: '1' },
+            { col: '5 / span 2', row: '1' },
+            { col: '7 / span 2', row: '1' },
+            { col: '3 / span 3', row: '2' },
+            { col: '6 / span 3', row: '2' }
+          ],
+          dividers: [{ id: 'mvDivMainRatioX', axis: 'x', target: 'mainRatio', col: '2', row: '1 / -1' }]
+        };
+      }
+      const sub = this._buildSubRowPlacements(subCount, 3, isNarrowPortrait);
+      const subRowFr = (100 - mainR) / Math.max(1, sub.rowCount);
+      return {
+        mode: 'main_1',
+        cols: 'repeat(12, minmax(0, 1fr))',
+        rows: `minmax(0, ${mainR}fr) ${divPx}px repeat(${sub.rowCount}, minmax(0, ${subRowFr}fr))`,
+        placements: [{ col: '1 / -1', row: '1' }, ...sub.placements],
+        dividers: [{ id: 'mvDivMainRatioY', axis: 'y', target: 'mainRatio', col: '1 / -1', row: '2' }]
+      };
+    }
+
+    if (effectivePreset === 'main_2') {
+      const subCount = count - 2;
+      const sub = this._buildSubRowPlacements(subCount, 3, isNarrowPortrait);
+      const subRowFr = (100 - mainR) / Math.max(1, sub.rowCount);
+      return {
+        mode: 'main_2',
+        cols: 'repeat(12, minmax(0, 1fr))',
+        rows: `minmax(0, ${mainR}fr) ${divPx}px repeat(${sub.rowCount}, minmax(0, ${subRowFr}fr))`,
+        placements: [
+          { col: '1 / span 6', row: '1' },
+          { col: '7 / span 6', row: '1' },
+          ...sub.placements
+        ],
+        dividers: [{ id: 'mvDivMainRatioY', axis: 'y', target: 'mainRatio', col: '1 / -1', row: '2' }]
+      };
+    }
+
+    if (effectivePreset === 'main_3') {
+      if (count === 3) {
+        return {
+          mode: 'main_3',
+          cols: 'repeat(12, minmax(0, 1fr))',
+          rows: 'minmax(0, 1fr)',
+          placements: [
+            { col: '1 / span 4', row: '1' },
+            { col: '5 / span 4', row: '1' },
+            { col: '9 / span 4', row: '1' }
+          ],
+          dividers: []
+        };
+      }
+      const subCount = count - 3;
+      if (isNarrowPortrait) {
+        const sub = this._buildSubRowPlacements(subCount, 4, true);
+        const subRowFr = (100 - mainR) / Math.max(1, sub.rowCount);
+        const r1 = Math.max(18, Math.round(mainR * 0.56));
+        const r2Main = Math.max(14, mainR - r1);
+        return {
+          mode: 'main_3',
+          cols: 'repeat(12, minmax(0, 1fr))',
+          rows: `minmax(0, ${r1}fr) minmax(0, ${r2Main}fr) ${divPx}px repeat(${sub.rowCount}, minmax(0, ${subRowFr}fr))`,
+          placements: [
+            { col: '1 / -1', row: '1' },
+            { col: '1 / span 6', row: '2' },
+            { col: '7 / span 6', row: '2' },
+            ...sub.placements
+          ],
+          dividers: [{ id: 'mvDivMainRatioY', axis: 'y', target: 'mainRatio', col: '1 / -1', row: '3' }]
+        };
+      }
+      const sub = this._buildSubRowPlacements(subCount, 3, false);
+      const subRowFr = (100 - mainR) / Math.max(1, sub.rowCount);
+      return {
+        mode: 'main_3',
+        cols: 'repeat(12, minmax(0, 1fr))',
+        rows: `minmax(0, ${mainR}fr) ${divPx}px repeat(${sub.rowCount}, minmax(0, ${subRowFr}fr))`,
+        placements: [
+          { col: '1 / span 4', row: '1' },
+          { col: '5 / span 4', row: '1' },
+          { col: '9 / span 4', row: '1' },
+          ...sub.placements
+        ],
+        dividers: [{ id: 'mvDivMainRatioY', axis: 'y', target: 'mainRatio', col: '1 / -1', row: '2' }]
+      };
+    }
+
+    if (count === 3) {
+      return {
+        mode: 'grid3',
+        cols: `minmax(0, ${colR}fr) ${divPx}px minmax(0, ${100 - colR}fr)`,
+        rows: `minmax(0, ${rowR}fr) ${divPx}px minmax(0, ${100 - rowR}fr)`,
+        placements: [
+          { col: '1', row: '1' },
+          { col: '3', row: '1' },
+          { col: '1 / span 3', row: '3' }
+        ],
+        dividers: [
+          { id: 'mvDivRow', axis: 'y', target: 'row', col: '1 / span 3', row: '2' },
+          { id: 'mvDivCol', axis: 'x', target: 'col', col: '2', row: '1' }
+        ]
+      };
+    }
+
+    // 5~6 slots: 3x2 (wide) or 2x3 (portrait); 7~9 slots: 3x3
+    if (count >= 7 || rawPreset === 'grid_3x3') {
+      const placements = [];
+      for (let idx = 0; idx < count; idx++) {
+        placements.push({ col: String((idx % 3) + 1), row: String(Math.floor(idx / 3) + 1) });
+      }
+      const rowsNeeded = Math.max(1, Math.ceil(count / 3));
+      return {
+        mode: 'grid_3x3',
+        cols: 'repeat(3, minmax(0, 1fr))',
+        rows: `repeat(${rowsNeeded}, minmax(0, 1fr))`,
+        placements,
+        dividers: []
+      };
+    }
+    if (count >= 5 || rawPreset === 'grid_3x2') {
+      const colsCount = isWide ? 3 : 2;
+      const rowsCount = Math.max(1, Math.ceil(count / colsCount));
+      const placements = [];
+      for (let idx = 0; idx < count; idx++) {
+        placements.push({ col: String((idx % colsCount) + 1), row: String(Math.floor(idx / colsCount) + 1) });
+      }
+      return {
+        mode: isWide ? 'grid_3x2' : 'grid_2x3',
+        cols: `repeat(${colsCount}, minmax(0, 1fr))`,
+        rows: `repeat(${rowsCount}, minmax(0, 1fr))`,
+        placements,
+        dividers: []
+      };
+    }
+
+    // 4 slots default: 2x2 grid
+    return {
+      mode: 'grid_2x2',
+      cols: `minmax(0, ${colR}fr) ${divPx}px minmax(0, ${100 - colR}fr)`,
+      rows: `minmax(0, ${rowR}fr) ${divPx}px minmax(0, ${100 - rowR}fr)`,
+      placements: [
+        { col: '1', row: '1' },
+        { col: '3', row: '1' },
+        { col: '1', row: '3' },
+        { col: '3', row: '3' }
+      ],
+      dividers: [
+        { id: 'mvDivCol', axis: 'x', target: 'col', col: '2', row: '1 / span 3' },
+        { id: 'mvDivRow', axis: 'y', target: 'row', col: '1 / span 3', row: '2' }
+      ]
+    };
+  }
+
+  initSlotSizeObserver() {
+    if (this._slotSizeObserver || typeof ResizeObserver === 'undefined') return;
+    this._slotSizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        this.syncSlotSizeClass(entry.target);
+      }
+    });
+  }
+
+  syncSlotSizeClass(slotEl) {
+    if (!slotEl || !slotEl.classList) return;
+    const w = slotEl.clientWidth || 0;
+    if (w <= 0) return;
+    slotEl.classList.toggle('slot-size-tiny', w < 215);
+    slotEl.classList.toggle('slot-size-compact', w >= 215 && w < 300);
   }
 
   applySlotLayoutStyles() {
     if (!this.playersGrid) return;
-    const isPortrait = this.isMobilePortraitMode();
-    const isLandscapeMob = this.isMobileLandscapeMode();
-    const useTwoSlotSplit = isPortrait && this.slotCount === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
-    const useMain1Sub2 = isPortrait && this.slotCount >= 2 && (this.mobilePreset === 'main1_sub2' || (this.slotCount >= 3 && this.mobilePreset !== 'grid_2x2'));
+    if (document.documentElement.classList.contains('is-android-pip')) return;
+    if (this.isMobileUI()) {
+      const plan = this._getMobileLayoutPlan(this.slotCount);
+      for (let i = 0; i < this.slotCount; i++) {
+        const slot = this.slots[i];
+        slot.index = i;
+        const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
+        if (!slotEl) continue;
+
+        slotEl.id = `slot-${i}`;
+        slotEl.classList.add('player-slot');
+        slotEl.classList.toggle('active-stream', Boolean(slot.active));
+        slotEl.style.order = `${i}`;
+        slotEl.style.position = '';
+        slotEl.style.left = '';
+        slotEl.style.top = '';
+        slotEl.style.width = '';
+        slotEl.style.height = '';
+
+        const p = plan.placements[i] || { col: 'auto', row: 'auto' };
+        slotEl.style.gridColumn = p.col;
+        slotEl.style.gridRow = p.row;
+        this.syncSlotVisualStates(i);
+        this.syncSlotSizeClass(slotEl);
+      }
+      this.syncMobileSplitDividers(plan.dividers);
+      this.syncMobileSlotChatLayout();
+      return;
+    }
 
     for (let i = 0; i < this.slotCount; i++) {
       const slot = this.slots[i];
@@ -1112,6 +1647,8 @@ class MultiViewManager {
       slotEl.id = `slot-${i}`;
       slotEl.classList.add('player-slot');
       slotEl.classList.toggle('active-stream', Boolean(slot.active));
+      slotEl.classList.toggle('is-yt-slot', slot.type === 'youtube');
+      slotEl.classList.toggle('is-vod-slot', slot.type === 'vod');
       slotEl.style.order = `${i}`;
       slotEl.style.position = '';
       slotEl.style.left = '';
@@ -1119,130 +1656,114 @@ class MultiViewManager {
       slotEl.style.width = '';
       slotEl.style.height = '';
 
-      if (useTwoSlotSplit) {
-        slotEl.style.gridColumn = '1';
-        slotEl.style.gridRow = i === 0 ? '1' : '3';
-      } else if (isPortrait) {
-        if (this.slotCount === 1) {
-          slotEl.style.gridColumn = '1';
-          slotEl.style.gridRow = '1';
-        } else if (useMain1Sub2 && i === 0) {
-          slotEl.style.gridColumn = '1 / span 2';
-          slotEl.style.gridRow = 'auto';
-        } else {
-          slotEl.style.gridColumn = 'auto';
-          slotEl.style.gridRow = 'auto';
-        }
-      } else if (isLandscapeMob) {
-        slotEl.style.gridColumn = 'auto';
-        slotEl.style.gridRow = 'auto';
-      } else {
-        const gx = Math.max(0, Math.min(this.GRID_COLS - this.MIN_GW, slot.gx || 0));
-        const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS - gx, slot.gw || 6));
-        const gy = Math.max(0, slot.gy || 0);
-        const gh = Math.max(this.MIN_GH, slot.gh || 4);
-        slot.gx = gx; slot.gw = gw; slot.gy = gy; slot.gh = gh;
-        slotEl.style.gridColumn = `${gx + 1} / span ${gw}`;
-        slotEl.style.gridRow = `${gy + 1} / span ${gh}`;
-      }
+      const gx = Math.max(0, Math.min(this.GRID_COLS - this.MIN_GW, slot.gx || 0));
+      const gw = Math.max(this.MIN_GW, Math.min(this.GRID_COLS - gx, slot.gw || 6));
+      const gy = Math.max(0, slot.gy || 0);
+      const gh = Math.max(this.MIN_GH, slot.gh || 4);
+      slot.gx = gx; slot.gw = gw; slot.gy = gy; slot.gh = gh;
+      slotEl.style.gridColumn = `${gx + 1} / span ${gw}`;
+      slotEl.style.gridRow = `${gy + 1} / span ${gh}`;
       this.syncSlotVisualStates(i);
     }
-    this.syncMobileSplitDivider();
+    this.syncMobileSplitDividers([]);
   }
 
   updateGridLayout() {
-    const count = this.slotCount;
-    if (!this.playersGrid) return;
+    if (this._isUpdatingGrid) return;
+    if (document.documentElement.classList.contains('is-android-pip')) return;
+    this._isUpdatingGrid = true;
+    try {
+      const count = this.slotCount;
+      if (!this.playersGrid) return;
 
-    const isPortrait = this.isMobilePortraitMode();
-    if (isPortrait) {
-      const useTwoSlotSplit = count === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
-      const useMain1Sub2 = count >= 2 && (this.mobilePreset === 'main1_sub2' || (count >= 3 && this.mobilePreset !== 'grid_2x2'));
-      const ratio = Math.max(25, Math.min(75, Number(this.mobileSplitRatio) || 50));
+      if (this.isMobileUI()) {
+        const isWide = this.isMobileWideMode();
+        const plan = this._getMobileLayoutPlan(count);
+        if (count <= 0) {
+          this.playersGrid.className = 'players-grid mode-mobile-empty';
+          this.playersGrid.style.display = 'flex';
+          this.playersGrid.style.gridTemplateColumns = '';
+          this.playersGrid.style.gridTemplateRows = '';
+          this.playersGrid.style.gridAutoRows = '';
+          this.playersGrid.style.overflow = 'auto';
+          this.syncMobileSplitDividers([]);
+          return;
+        }
 
-      this.playersGrid.className = `players-grid mode-snap-grid mode-mobile-portrait ${useTwoSlotSplit ? 'mode-mob-split' : ''} ${useMain1Sub2 ? 'has-portrait-main' : ''} ${this.mobilePreset === 'grid_2x2' ? 'mode-mob-grid2x2' : ''}`.trim();
+        this.playersGrid.className = `players-grid mode-snap-grid ${isWide ? 'mode-mobile-wide' : 'mode-mobile-portrait'} mode-mob-${plan.mode}`;
+        this.playersGrid.style.display = 'grid';
+        this.playersGrid.style.position = 'relative';
+        this.playersGrid.style.width = '100%';
+        this.playersGrid.style.height = '100%';
+        this.playersGrid.style.minWidth = '0';
+        this.playersGrid.style.minHeight = '0';
+        this.playersGrid.style.gridTemplateColumns = plan.cols;
+        this.playersGrid.style.gridTemplateRows = plan.rows;
+        this.playersGrid.style.gridAutoRows = '';
+        this.playersGrid.style.overflow = 'hidden';
+        this.applySlotLayoutStyles();
+        return;
+      }
+
+      this.playersGrid.className = `players-grid mode-snap-grid ${this.editMode ? 'edit-mode-active' : ''}`.trim();
       this.playersGrid.style.display = 'grid';
       this.playersGrid.style.position = 'relative';
       this.playersGrid.style.width = '100%';
-      this.playersGrid.style.minWidth = '0';
-      this.playersGrid.style.minHeight = '0';
+      this.playersGrid.style.minWidth = '100%';
+      this.playersGrid.style.gridTemplateColumns = `repeat(${this.GRID_COLS}, minmax(0, 1fr))`;
 
-      if (count === 1) {
+      const maxBottomRow = Math.max(
+        this.GRID_BASE_ROWS,
+        ...this.slots.slice(0, count).map(s => (s.gy || 0) + (s.gh || this.MIN_GH))
+      );
+
+      if (maxBottomRow <= this.GRID_BASE_ROWS) {
         this.playersGrid.style.height = '100%';
-        this.playersGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
-        this.playersGrid.style.gridTemplateRows = 'minmax(0, 1fr)';
-        this.playersGrid.style.gridAutoRows = '';
-        this.playersGrid.style.overflow = 'hidden';
-      } else if (useTwoSlotSplit) {
-        this.playersGrid.style.height = '100%';
-        this.playersGrid.style.gridTemplateColumns = 'minmax(0, 1fr)';
-        this.playersGrid.style.gridTemplateRows = `minmax(0, ${ratio}fr) 18px minmax(0, ${100 - ratio}fr)`;
+        this.playersGrid.style.minHeight = '100%';
+        this.playersGrid.style.gridTemplateRows = `repeat(${this.GRID_BASE_ROWS}, minmax(0, 1fr))`;
         this.playersGrid.style.gridAutoRows = '';
         this.playersGrid.style.overflow = 'hidden';
       } else {
+        const ws = this.playersGrid.parentElement;
+        const wsH = ws && ws.clientHeight > 200 ? (ws.clientHeight - 20) : 700;
+        const cellH = Math.max(38, Math.floor((wsH - 8 * (this.GRID_BASE_ROWS - 1)) / this.GRID_BASE_ROWS));
         this.playersGrid.style.height = 'auto';
-        this.playersGrid.style.gridTemplateColumns = 'repeat(2, minmax(0, 1fr))';
-        this.playersGrid.style.gridTemplateRows = 'auto';
-        this.playersGrid.style.gridAutoRows = '';
+        this.playersGrid.style.minHeight = '100%';
+        this.playersGrid.style.gridTemplateRows = 'none';
+        this.playersGrid.style.gridAutoRows = `${cellH}px`;
         this.playersGrid.style.overflow = 'visible';
       }
+
       this.applySlotLayoutStyles();
-      return;
+    } finally {
+      this._isUpdatingGrid = false;
     }
-
-    if (this.isMobileLandscapeMode()) {
-      const cols = count <= 1 ? 1 : (count <= 4 ? 2 : 3);
-      const rows = Math.max(1, Math.ceil(count / cols));
-      this.playersGrid.className = 'players-grid mode-snap-grid mode-mobile-landscape';
-      this.playersGrid.style.display = 'grid';
-      this.playersGrid.style.position = 'relative';
-      this.playersGrid.style.width = '100%';
-      this.playersGrid.style.height = '100%';
-      this.playersGrid.style.minWidth = '0';
-      this.playersGrid.style.minHeight = '0';
-      this.playersGrid.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-      this.playersGrid.style.gridTemplateRows = `repeat(${rows}, minmax(0, 1fr))`;
-      this.playersGrid.style.gridAutoRows = '';
-      this.playersGrid.style.overflow = 'hidden';
-      this.applySlotLayoutStyles();
-      return;
-    }
-
-    this.playersGrid.className = `players-grid mode-snap-grid ${this.editMode ? 'edit-mode-active' : ''}`.trim();
-    this.playersGrid.style.display = 'grid';
-    this.playersGrid.style.position = 'relative';
-    this.playersGrid.style.width = '100%';
-    this.playersGrid.style.minWidth = '100%';
-    this.playersGrid.style.gridTemplateColumns = `repeat(${this.GRID_COLS}, minmax(0, 1fr))`;
-
-    const maxBottomRow = Math.max(
-      this.GRID_BASE_ROWS,
-      ...this.slots.slice(0, count).map(s => (s.gy || 0) + (s.gh || this.MIN_GH))
-    );
-
-    if (maxBottomRow <= this.GRID_BASE_ROWS) {
-      this.playersGrid.style.height = '100%';
-      this.playersGrid.style.minHeight = '100%';
-      this.playersGrid.style.gridTemplateRows = `repeat(${this.GRID_BASE_ROWS}, minmax(0, 1fr))`;
-      this.playersGrid.style.gridAutoRows = '';
-      this.playersGrid.style.overflow = 'hidden';
-    } else {
-      const ws = this.playersGrid.parentElement;
-      const wsH = ws && ws.clientHeight > 200 ? (ws.clientHeight - 20) : 700;
-      const cellH = Math.max(38, Math.floor((wsH - 8 * (this.GRID_BASE_ROWS - 1)) / this.GRID_BASE_ROWS));
-      this.playersGrid.style.height = 'auto';
-      this.playersGrid.style.minHeight = '100%';
-      this.playersGrid.style.gridTemplateRows = 'none';
-      this.playersGrid.style.gridAutoRows = `${cellH}px`;
-      this.playersGrid.style.overflow = 'visible';
-    }
-
-    this.applySlotLayoutStyles();
   }
 
-  addNewSlot(showToast = false) {
+  addNewSlot(showToast = false, options = {}) {
+    const { skipRender = false, pendingLoad = false } = options || {};
+    const maxSlots = this.getMaxSlots();
+    if (this.slots.length >= maxSlots) {
+      if (window.app && (this.isMobileUI() || showToast)) {
+        window.app.showToast(
+          this.isMobileUI()
+            ? `모바일 멀티뷰는 최대 ${maxSlots}개까지 동시에 시청할 수 있습니다.`
+            : '최대 슬롯 수(12개)에 도달했습니다.',
+          'warning'
+        );
+      }
+      return -1;
+    }
+    if (this.isMobileUI() && this.slots.length + 1 >= 5 && !this._shownFiveSlotPerfHint) {
+      this._shownFiveSlotPerfHint = true;
+      if (window.app) {
+        window.app.showToast('5개 이상 동시 재생 시 기기 성능에 따라 발열·끊김이 발생할 수 있습니다.', 'info', 3500);
+      }
+    }
+
     const newIdx = this.slots.length;
     const newSlot = this.createEmptySlotState(newIdx);
+    newSlot._pendingLoad = Boolean(pendingLoad);
     this.slots.push(newSlot);
     this.slotCount = this.slots.length;
 
@@ -1256,12 +1777,51 @@ class MultiViewManager {
       this.tidySnapGrid(false);
     }
 
-    this.updateToolbarStateUI();
-    this.updateGridLayout();
-    this.renderSlots();
-    this.updateBadge();
-    this.updateAudioMixerBadge();
-    this.saveMultiviewState();
+    if (!skipRender) {
+      this.updateToolbarStateUI();
+      this.updateGridLayout();
+      this.renderSlots();
+      this.updateBadge();
+      this.updateAudioMixerBadge();
+      this.saveMultiviewState();
+    }
+    return newIdx;
+  }
+
+  ensureSlotForLoad(requestedIndex = -1) {
+    const maxSlots = this.getMaxSlots();
+    if (requestedIndex < 0) {
+      const freeIdx = this.slots.findIndex(s => s && !s.active && !s._pendingLoad);
+      if (freeIdx !== -1) {
+        this.slots[freeIdx]._pendingLoad = true;
+        return freeIdx;
+      }
+      if (this.slots.length >= maxSlots) {
+        if (window.app) {
+          window.app.showToast(
+            this.isMobileUI()
+              ? `모바일 멀티뷰는 최대 ${maxSlots}개까지 동시에 시청할 수 있습니다.`
+              : '최대 슬롯 수(12개)에 도달했습니다.',
+            'warning'
+          );
+        }
+        return -1;
+      }
+      return this.addNewSlot(false, { skipRender: true, pendingLoad: true });
+    }
+
+    const clamped = Math.min(requestedIndex, maxSlots - 1);
+    let guard = 0;
+    while (this.slots.length <= clamped && guard < maxSlots) {
+      guard++;
+      const created = this.addNewSlot(false, { skipRender: true, pendingLoad: true });
+      if (created < 0) break;
+    }
+    if (!this.slots[clamped]) {
+      return -1;
+    }
+    this.slots[clamped]._pendingLoad = true;
+    return clamped;
   }
 
   removeLastEmptySlot() {
@@ -1308,6 +1868,7 @@ class MultiViewManager {
     this.updateBadge();
     this.updateAudioMixerBadge();
     this.saveMultiviewState();
+    this.syncAndroidPlaybackState();
   }
 
   clearAllSlots(skipConfirm = false) {
@@ -1325,10 +1886,15 @@ class MultiViewManager {
     });
     this._soloState = { active: false, slotIndex: null, prevMuted: null };
     this.lastFocusedMainIndex = null;
-    this.slots = [this.createEmptySlotState(0)];
-    this.slotCount = 1;
-    this.activePreset = 'equal';
-    this.computePresetLayout('equal', { preserveMainFlags: false });
+    if (this.isMobileUI()) {
+      this.slots = [];
+      this.slotCount = 0;
+    } else {
+      this.slots = [this.createEmptySlotState(0)];
+      this.slotCount = 1;
+      this.activePreset = 'equal';
+      this.computePresetLayout('equal', { preserveMainFlags: false });
+    }
 
     this.updateToolbarStateUI();
     this.updateGridLayout();
@@ -1336,6 +1902,7 @@ class MultiViewManager {
     this.updateBadge();
     this.updateAudioMixerBadge();
     this.saveMultiviewState();
+    this.syncAndroidPlaybackState();
   }
 
   createEmptySlotState(index) {
@@ -1363,6 +1930,7 @@ class MultiViewManager {
       volume: 1.0,
       _hasSavedAudio: false,
       active: false,
+      _pendingLoad: false,
       hasError: false,
       errorMessage: null,
       lastChannelId: null,
@@ -1403,6 +1971,44 @@ class MultiViewManager {
 
   renderSlots() {
     if (!this.playersGrid) return;
+    if (this._isRenderingSlots) return;
+    this._isRenderingSlots = true;
+    try {
+
+    // On mobile/APK, never show empty dummy boxes; display a single clean empty CTA when 0 active slots
+    if (this.isMobileUI()) {
+      this.pruneEmptySlotsForMobile();
+      if (this.slotCount === 0) {
+        Array.from(this.playersGrid.querySelectorAll('.player-slot, .mv-mobile-split-divider')).forEach(el => el.remove());
+        if (!document.getElementById('mvMobileEmptyState')) {
+          const empty = document.createElement('div');
+          empty.id = 'mvMobileEmptyState';
+          empty.className = 'mv-mobile-empty-state';
+          empty.innerHTML = `
+            <div class="mv-mobile-empty-icon">
+              <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            </div>
+            <div class="mv-mobile-empty-title">열려 있는 방송이 없습니다</div>
+            <div class="mv-mobile-empty-desc">원하는 방송이나 유튜브 영상을 추가하면 최대 9개까지 분할 시청할 수 있습니다.</div>
+            <div class="mv-mobile-empty-actions">
+              <button type="button" class="btn btn-primary btn-sm" onclick="window.multiview.openMobileAddStreamPicker()" style="display:inline-flex;align-items:center;gap:5px;">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                <span>방송 추가</span>
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="window.app && window.app.switchTab('explore')">홈에서 찾기</button>
+            </div>
+          `;
+          this.playersGrid.appendChild(empty);
+        }
+        this.updateGridLayout();
+        return;
+      }
+      const existingEmpty = document.getElementById('mvMobileEmptyState');
+      if (existingEmpty) existingEmpty.remove();
+    } else {
+      const existingEmpty = document.getElementById('mvMobileEmptyState');
+      if (existingEmpty) existingEmpty.remove();
+    }
 
     // 1. Remove any stale slot DOM elements that are no longer in this.slots
     const activeSlotEls = new Set(this.slots.slice(0, this.slotCount).map(s => s.slotEl).filter(Boolean));
@@ -1423,16 +2029,21 @@ class MultiViewManager {
         slotEl.className = 'player-slot';
         slotEl.draggable = false;
         slotEl.innerHTML = `
-          <div class="slot-mobile-header"></div>
-          <div class="slot-empty-wrapper" style="display: none; flex: 1; width: 100%; height: 100%;"></div>
-          <div class="slot-video-area" style="display: none;">
-            <div class="video-container" style="width: 100%; height: 100%; position: relative;">
-              <div class="slot-ui-layer" style="display: contents;"></div>
+          <div class="slot-body-row">
+            <div class="slot-empty-wrapper" style="display: none; flex: 1; width: 100%; height: 100%;"></div>
+            <div class="slot-video-area" style="display: none;">
+              <div class="video-container" style="width: 100%; height: 100%; position: relative;">
+                <div class="slot-mobile-header"></div>
+                <div class="yt-touch-guard" aria-hidden="true"></div>
+                <div class="slot-ui-layer" style="display: contents;"></div>
+                <div class="slot-vol-gesture-strip" aria-hidden="true"></div>
+                <div class="mv-swipe-vol-hud" aria-hidden="true"></div>
+              </div>
             </div>
+            <div class="slot-chat-wrapper" style="display: contents;"></div>
+            <div class="slot-playlist-wrapper" style="display: contents;"></div>
+            <div class="slot-related-wrapper" style="display: contents;"></div>
           </div>
-          <div class="slot-chat-wrapper" style="display: contents;"></div>
-          <div class="slot-playlist-wrapper" style="display: contents;"></div>
-          <div class="slot-related-wrapper" style="display: contents;"></div>
         `;
 
         // 8-Direction Snap Grid Resize Handles + Bottom-Right Edit Icon
@@ -1458,9 +2069,17 @@ class MultiViewManager {
         });
 
         // Track last focused main + Alt+Click quick swap with main
+        const markInteracted = () => {
+          const liveIdx = this.slots.indexOf(slot);
+          if (liveIdx !== -1) this._lastInteractedSlotIndex = liveIdx;
+        };
+        slotEl.addEventListener('pointerdown', markInteracted, { passive: true });
+        slotEl.addEventListener('touchstart', markInteracted, { passive: true });
+
         slotEl.addEventListener('mousedown', (e) => {
           const liveIdx = this.slots.indexOf(slot);
           if (liveIdx === -1) return;
+          this._lastInteractedSlotIndex = liveIdx;
           if (slot.isMain) {
             this.lastFocusedMainIndex = liveIdx;
           }
@@ -1506,6 +2125,39 @@ class MultiViewManager {
             const nextVol = Math.max(0, Math.min(1, Math.round((baseVol + step) * 20) / 20));
             this.setVolume(liveIdx, nextVol, { showOsd: true });
           }, { passive: false });
+
+          // Mobile single-tap toggles slot UI idle/awake (3.5s auto-hide)
+          videoArea.addEventListener('click', (e) => {
+            if (!this.isMobileUI() || !slot.active) return;
+            if (e.target.closest('button, input, select, a, .slot-overlay-bottom, .slot-mobile-header, .slot-chat-column, .slot-playlist-column, .slot-related-column, .mv-slot-quick-menu, .slot-yt-endscreen')) {
+              return;
+            }
+            const liveIdx = this.slots.indexOf(slot);
+            if (liveIdx !== -1) this.wakeMobileSlotUI(liveIdx, { toggle: true });
+          });
+
+          // YouTube touch guard absorbs taps so iframe doesn't pop native pause/related overlays
+          const ytGuard = videoArea.querySelector('.yt-touch-guard');
+          if (ytGuard) {
+            ytGuard.addEventListener('click', (e) => {
+              if (!this.isMobileUI() || !slot.active || slot.type !== 'youtube') return;
+              e.stopPropagation();
+              const liveIdx = this.slots.indexOf(slot);
+              if (liveIdx === -1) return;
+              if (slot.isPlaying === false && slot.iframeEl && slot.iframeEl.contentWindow) {
+                try {
+                  slot.iframeEl.contentWindow.postMessage({ action: 'play', slotIndex: liveIdx }, '*');
+                } catch (_) {}
+              }
+              this.wakeMobileSlotUI(liveIdx, { toggle: true });
+            });
+          }
+
+          // Mobile right-side vertical swipe volume gesture (single-slot / fullscreen)
+          const volStrip = videoArea.querySelector('.slot-vol-gesture-strip');
+          if (volStrip) {
+            this.bindSlotVolumeSwipeGesture(volStrip, slot);
+          }
         }
 
         slotEl.addEventListener('dblclick', (e) => {
@@ -1523,11 +2175,17 @@ class MultiViewManager {
 
         this.playersGrid.appendChild(slotEl);
         slot.slotEl = slotEl;
+        this.initSlotSizeObserver();
+        if (this._slotSizeObserver) {
+          try { this._slotSizeObserver.observe(slotEl); } catch (_) {}
+        }
       }
 
       slotEl.id = `slot-${i}`;
       slotEl.classList.add('player-slot');
       slotEl.classList.toggle('active-stream', Boolean(slot.active));
+      slotEl.classList.toggle('is-yt-slot', slot.type === 'youtube');
+      slotEl.classList.toggle('is-vod-slot', slot.type === 'vod');
 
       const mobileHeader = slotEl.querySelector('.slot-mobile-header');
       if (mobileHeader) {
@@ -1583,9 +2241,20 @@ class MultiViewManager {
           }
           slot._chatKey = curChatKey;
           chatWrapper.innerHTML = this.getSlotChatColumnHTML(slot);
+          const newChatCol = chatWrapper.querySelector('.slot-chat-column');
+          if (newChatCol && this.isMobileUI()) {
+            this.bindMobileChatOverlayTap(newChatCol, slot);
+          }
           const newMsgBox = chatWrapper.querySelector(`#slot-chat-messages-${i}`);
           if (newMsgBox) {
-            if (preservedChildren && preservedChildren.length > 0) {
+            if (slot.type === 'youtube' && this.isMobileUI() && slot.chatOpen && (slot.ytPanelTab || 'comments') !== 'comments') {
+              // Dedicated mobile YouTube info/related tab will populate below
+              if (slot.ytPanelTab === 'info') {
+                this.renderYouTubeSlotInfoPanel(i);
+              } else if (slot.ytPanelTab === 'related') {
+                this.renderYouTubeSlotMobRelatedPanel(i);
+              }
+            } else if (preservedChildren && preservedChildren.length > 0) {
               newMsgBox.innerHTML = '';
               preservedChildren.forEach(node => newMsgBox.appendChild(node));
               newMsgBox.scrollTop = preservedScrollTop;
@@ -1650,6 +2319,12 @@ class MultiViewManager {
     this.updateAudioMixerBadge();
     if (document.getElementById('mvAudioMixerPopover')?.style.display === 'block') {
       this.renderAudioMixerPopover(false);
+    }
+    if (document.documentElement.classList.contains('is-android-pip')) {
+      this.applyAndroidPipTarget(true);
+    }
+    } finally {
+      this._isRenderingSlots = false;
     }
   }
 
@@ -2083,6 +2758,9 @@ class MultiViewManager {
     const clearTimers = () => {
       if (moveTimer) { clearTimeout(moveTimer); moveTimer = null; }
     };
+    if (this._slotLongPressCancels) {
+      this._slotLongPressCancels.add(clearTimers);
+    }
 
     const cleanupGhost = () => {
       document.body.classList.remove('is-slot-dragging');
@@ -2101,6 +2779,12 @@ class MultiViewManager {
         gesturePhase = 'cancelled';
         return;
       }
+      const activeCnt = this.slots.filter(s => s && s.active).length;
+      if (activeCnt <= 1 || this._activeSlotGesture === 'volume') {
+        clearTimers();
+        gesturePhase = 'cancelled';
+        return;
+      }
       if (e.target.closest('button, input, select, a, .slot-chat-messages, .slot-related-list, .slot-playlist-list, .resize-handle, .slot-chat-input-area, .slot-audio-pill-group, .mv-mobile-split-divider')) {
         return;
       }
@@ -2110,8 +2794,11 @@ class MultiViewManager {
       gesturePhase = 'pending';
 
       moveTimer = setTimeout(() => {
-        if (gesturePhase !== 'pending') return;
+        if (gesturePhase !== 'pending' || this._activeSlotGesture === 'volume') return;
+        const curActive = this.slots.filter(s => s && s.active).length;
+        if (curActive <= 1) return;
         gesturePhase = 'move_ready';
+        this._activeSlotGesture = 'drag';
         slotEl.classList.add('touch-slot-holding-move');
         if (navigator.vibrate) try { navigator.vibrate(18); } catch (_) {}
       }, 220);
@@ -2189,6 +2876,9 @@ class MultiViewManager {
       }
       cleanupGhost();
       dragSwapTargetIdx = null;
+      if (this._activeSlotGesture === 'drag') {
+        this._activeSlotGesture = null;
+      }
       gesturePhase = 'idle';
     };
 
@@ -2311,28 +3001,28 @@ class MultiViewManager {
     let centerCtrlsHtml = '';
     if (slot.type === 'vod') {
       centerCtrlsHtml = `
-        <button class="slot-ctrl-btn" id="slot-play-btn-${i}" onclick="window.multiview.togglePlaySlot(${i})" title="재생/일시정지">${ICONS.pause}</button>
+        <button class="slot-ctrl-btn" id="slot-center-play-btn-${i}" onclick="window.multiview.togglePlaySlot(${i})" title="재생/일시정지">${ICONS.pause}</button>
         <div class="slot-vod-slider-wrap">
-          <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider" id="slot-vod-slider-${i}" oninput="this._isDragging=true; window.multiview.seekVodSlot(${i}, this.value)" onchange="this._isDragging=false;" draggable="false">
+          <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider" id="slot-center-vod-slider-${i}" oninput="this._isDragging=true; window.multiview.seekVodSlot(${i}, this.value)" onchange="this._isDragging=false;" draggable="false">
         </div>
-        <span id="slot-vod-time-${i}" class="slot-vod-time">00:00 / 00:00</span>
+        <span id="slot-center-vod-time-${i}" class="slot-vod-time">00:00 / 00:00</span>
       `;
     } else if (slot.type === 'clip') {
       const clipCountText = slot.clipList && slot.clipList.length > 0 ? `${slot.clipIndex + 1}/${slot.clipList.length}` : '클립';
       centerCtrlsHtml = `
         <button class="slot-ctrl-btn" onclick="window.multiview.prevClipInSlot(${i})" title="이전 클립">${ICONS.prevClip}</button>
-        <button class="slot-ctrl-btn" id="slot-play-btn-${i}" onclick="window.multiview.togglePlaySlot(${i})" title="재생/일시정지">${ICONS.pause}</button>
+        <button class="slot-ctrl-btn" id="slot-center-play-btn-${i}" onclick="window.multiview.togglePlaySlot(${i})" title="재생/일시정지">${ICONS.pause}</button>
         <button class="slot-ctrl-btn" onclick="window.multiview.nextClipInSlot(${i})" title="다음 클립">${ICONS.nextClip}</button>
         <span style="font-size: 11px; color: #fdba74; font-weight: 800; padding: 2px 4px;">${clipCountText}</span>
       `;
     } else if (slot.type === 'youtube') {
       centerCtrlsHtml = `
-        <button class="slot-ctrl-btn" id="slot-play-btn-${i}" onclick="window.multiview.toggleYouTubeSlot(${i})" title="재생/일시정지">${slot.isPlaying !== false ? ICONS.pause : ICONS.play}</button>
+        <button class="slot-ctrl-btn" id="slot-center-play-btn-${i}" onclick="window.multiview.toggleYouTubeSlot(${i})" title="재생/일시정지">${slot.isPlaying !== false ? ICONS.pause : ICONS.play}</button>
         <button class="slot-ctrl-btn" onclick="window.multiview.rewindYouTubeSlot(${i}, 10)" title="10초 뒤로">${ICONS.rewind10}</button>
         <div class="slot-vod-slider-wrap">
-          <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider" id="slot-yt-slider-${i}" oninput="this._isDragging=true; window.multiview.seekYouTubeSlot(${i}, this.value)" onchange="this._isDragging=false;" draggable="false">
+          <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider" id="slot-center-yt-slider-${i}" oninput="this._isDragging=true; window.multiview.seekYouTubeSlot(${i}, this.value)" onchange="this._isDragging=false;" draggable="false">
         </div>
-        <span id="slot-yt-time-${i}" class="slot-vod-time">00:00 / 00:00</span>
+        <span id="slot-center-yt-time-${i}" class="slot-vod-time">00:00 / 00:00</span>
       `;
     } else {
       const isPaused = slot.videoEl && slot.videoEl.paused;
@@ -2475,7 +3165,7 @@ class MultiViewManager {
       <div class="slot-overlay-bottom">
         ${(slot.type === 'youtube' || slot.type === 'vod') ? `
           <div class="slot-seekbar-row">
-            <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider slot-yt-slider" id="${slot.type === 'youtube' ? `slot-yt-slider-${i}` : `slot-vod-slider-${i}`}" oninput="this._isDragging=true; window.multiview.${slot.type === 'youtube' ? 'seekYouTubeSlot' : 'seekVodSlot'}(${i}, this.value)" onchange="this._isDragging=false;" draggable="false">
+            <input type="range" min="0" max="100" value="0" step="0.1" class="slot-vod-slider slot-yt-slider" id="${slot.type === 'youtube' ? `slot-yt-slider-${i}` : `slot-vod-slider-${i}`}" oninput="window.multiview.${slot.type === 'youtube' ? 'previewYouTubeSeek' : 'previewVodSeek'}(${i}, this.value)" onchange="window.multiview.${slot.type === 'youtube' ? 'commitYouTubeSeek' : 'commitVodSeek'}(${i}, this.value)" onpointerup="window.multiview.${slot.type === 'youtube' ? 'commitYouTubeSeek' : 'commitVodSeek'}(${i}, this.value)" draggable="false">
           </div>
         ` : ''}
         <div class="slot-ctrls-row">
@@ -2496,11 +3186,16 @@ class MultiViewManager {
               Solo
             </button>
             ${slot.type === 'youtube' ? `
+              ${slot.isShort ? `<button class="slot-ctrl-btn" onclick="window.multiview.prevShortInSlot(${i})" title="이전 쇼츠" aria-label="이전 쇼츠">${ICONS.prevClip}</button>` : ''}
               <button class="slot-ctrl-btn" id="slot-play-btn-${i}" onclick="window.multiview.toggleYouTubeSlot(${i})" title="재생/일시정지">${slot.isPlaying !== false ? ICONS.pause : ICONS.play}</button>
-              <button class="slot-ctrl-btn" onclick="window.multiview.rewindYouTubeSlot(${i}, 10)" title="10초 뒤로">${ICONS.rewind10}</button>
-              <span id="slot-yt-time-${i}" class="slot-vod-time">${slot.isLive ? `<span style="color:#ef4444;font-weight:800;display:inline-flex;align-items:center;gap:4px;">${ICONS.liveDot}<span>LIVE</span></span>` : '00:00 / 00:00'}</span>
+              ${slot.isShort ? `<button class="slot-ctrl-btn" onclick="window.multiview.nextShortInSlot(${i})" title="다음 쇼츠" aria-label="다음 쇼츠">${ICONS.nextClip}</button>` : ''}
+              <button class="slot-ctrl-btn slot-seek-step-btn" onclick="window.multiview.rewindYouTubeSlot(${i}, 10)" title="10초 뒤로" aria-label="10초 뒤로">${ICONS.rewind10}</button>
+              <button class="slot-ctrl-btn slot-seek-step-btn" onclick="window.multiview.forwardYouTubeSlot(${i}, 10)" title="10초 앞으로" aria-label="10초 앞으로">${ICONS.forward10}</button>
+              <span id="slot-yt-time-${i}" class="slot-vod-time slot-yt-time-sync">${slot.isLive ? `<span style="color:#ef4444;font-weight:800;display:inline-flex;align-items:center;gap:4px;">${ICONS.liveDot}<span>LIVE</span></span>` : '00:00 / 00:00'}</span>
             ` : (slot.type === 'vod' ? `
               <button class="slot-ctrl-btn" id="slot-play-btn-${i}" onclick="window.multiview.togglePlaySlot(${i})" title="재생/일시정지">${ICONS.pause}</button>
+              <button class="slot-ctrl-btn slot-seek-step-btn" onclick="window.multiview.rewindVodSlot(${i}, 10)" title="10초 뒤로" aria-label="10초 뒤로">${ICONS.rewind10}</button>
+              <button class="slot-ctrl-btn slot-seek-step-btn" onclick="window.multiview.forwardVodSlot(${i}, 10)" title="10초 앞으로" aria-label="10초 앞으로">${ICONS.forward10}</button>
               <span id="slot-vod-time-${i}" class="slot-vod-time">00:00 / 00:00</span>
             ` : (slot.type === 'clip' ? `
               <button class="slot-ctrl-btn" onclick="window.multiview.prevClipInSlot(${i})" title="이전 클립">${ICONS.prevClip}</button>
@@ -2551,9 +3246,9 @@ class MultiViewManager {
                 <option value="480">480p</option>
                 <option value="360">360p</option>
               </select>
-              <button class="slot-ctrl-btn" onclick="window.multiview.toggleSlotChat(${i})" title="실시간 채팅 켜기/끄기 (단축키 C)">${ICONS.chat}</button>
+              <button class="slot-ctrl-btn ${slot.chatOpen ? 'active' : ''}" id="slot-chat-toggle-btn-${i}" onclick="window.multiview.toggleSlotChat(${i})" title="실시간 채팅 켜기/끄기 (단축키 C)" aria-label="실시간 채팅">${ICONS.chat}</button>
             ` : (slot.type === 'vod' ? `
-              <button class="slot-ctrl-btn" onclick="window.multiview.toggleSlotChat(${i})" title="다시보기 채팅 켜기/끄기 (단축키 C)">${ICONS.chat}</button>
+              <button class="slot-ctrl-btn ${slot.chatOpen ? 'active' : ''}" id="slot-chat-toggle-btn-${i}" onclick="window.multiview.toggleSlotChat(${i})" title="다시보기 채팅 켜기/끄기 (단축키 C)" aria-label="다시보기 채팅">${ICONS.chat}</button>
             ` : '')}
             <button class="slot-ctrl-btn" onclick="window.multiview.toggleFullscreen(${i})" title="전체화면">${ICONS.fullscreen}</button>
           </div>
@@ -2989,26 +3684,63 @@ class MultiViewManager {
 
   getSlotChatColumnHTML(slot) {
     const i = slot.index;
+    const isMob = this.isMobileUI();
+    const isYT = slot.type === 'youtube';
     const nameEsc = slot.channelName ? slot.channelName.replace(/"/g, '&quot;') : '스트리머';
     const chatW = slot.chatWidth || 250;
-    const chatFontSize = slot.chatFontSize || 12;
+    const chatFontSize = isMob ? (this.mobileChatFontSize || slot.chatFontSize || 12) : (slot.chatFontSize || 12);
+    slot.chatFontSize = chatFontSize;
+    const ytTab = slot.ytPanelTab || 'comments';
+    const effMode = this.getSlotMobileChatMode(slot);
+    const isOverlay = isMob && effMode === 'overlay';
+    const opLabel = this.mobileChatOpacity === 'low' ? '약' : (this.mobileChatOpacity === 'high' ? '강' : '중');
+    const sideClass = (this.mobileChatOverlaySide === 'left') ? 'chat-overlay-left' : 'chat-overlay-right';
+    const modeTitle = effMode === 'overlay' ? '분할 도킹으로 전환' : '오버레이로 전환';
+    const sideTitle = this.mobileChatOverlaySide === 'left' ? '오버레이 우측으로 이동' : '오버레이 좌측으로 이동';
+    const sideIcon = this.mobileChatOverlaySide === 'left'
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/><line x1="19" y1="5" x2="19" y2="19"/></svg>`
+      : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/><line x1="5" y1="5" x2="5" y2="19"/></svg>`;
+    const dockOverlayIcon = effMode === 'overlay'
+      ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>`
+      : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="11" y="10" width="8" height="9" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>`;
+    const styleAttr = isMob ? '' : `style="width: ${chatW}px;"`;
+    const headerTitle = isYT
+      ? (isMob ? `${nameEsc} 패널` : `${nameEsc} ${slot.isLive ? '실시간 채팅' : '유튜브 댓글'}`)
+      : `${nameEsc} ${slot.type === 'vod' ? '다시보기 채팅' : '채팅'}`;
+    const ytMobTabsHtml = (isMob && isYT) ? `
+      <div class="slot-yt-mob-tabs" onclick="event.stopPropagation(); window.multiview.extendMobileChatOverlayControlsTimer(${i});">
+        <button type="button" class="slot-yt-mob-tab ${ytTab === 'comments' ? 'active' : ''}" data-tab="comments" onclick="window.multiview.switchYouTubeSlotPanelTab(${i}, 'comments')">${slot.isLive ? '채팅' : '댓글'}</button>
+        <button type="button" class="slot-yt-mob-tab ${ytTab === 'info' ? 'active' : ''}" data-tab="info" onclick="window.multiview.switchYouTubeSlotPanelTab(${i}, 'info')">세부정보</button>
+        <button type="button" class="slot-yt-mob-tab ${ytTab === 'related' ? 'active' : ''}" data-tab="related" onclick="window.multiview.switchYouTubeSlotPanelTab(${i}, 'related')">관련영상</button>
+      </div>
+    ` : '';
     return `
-      <!-- Right: Side-by-Side Embedded Chat Column (Never covers video!) -->
-      <div class="slot-chat-column ${slot.chatOpen ? '' : 'collapsed'}" id="slot-chat-${i}" style="width: ${chatW}px;">
+      <!-- Right: Side-by-Side Embedded Chat Column (Never covers video on PC!) -->
+      <div class="slot-chat-column ${slot.chatOpen ? '' : 'collapsed'} ${isOverlay ? 'is-mob-overlay' : ''} ${sideClass}" id="slot-chat-${i}" data-chat-opacity="${this.mobileChatOpacity || 'med'}" ${styleAttr}>
         <div class="slot-chat-resizer" onmousedown="window.multiview.initSlotChatResize(event, ${i})" title="드래그하여 채팅/댓글창 너비 조절"></div>
         <div class="slot-chat-header">
           <span style="display: flex; align-items: center; gap: 5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;">
             ${ICONS.chat}
-            <span id="slot-chat-title-${i}">${nameEsc} ${slot.type === 'youtube' ? (slot.isLive ? '실시간 채팅' : '유튜브 댓글') : (slot.type === 'vod' ? '다시보기 채팅' : '채팅')}</span>
+            <span id="slot-chat-title-${i}">${headerTitle}</span>
           </span>
-          <div style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
+          <div class="slot-chat-mob-ctrls" onclick="event.stopPropagation(); window.multiview.extendMobileChatOverlayControlsTimer(${i});">
+            ${!isYT ? `
+              <button type="button" class="slot-chat-mob-btn slot-chat-font-btn" onclick="window.multiview.changeChatFontSize(${i}, -1)" title="채팅 글씨 축소" aria-label="채팅 글씨 축소">A-</button>
+              <button type="button" class="slot-chat-mob-btn slot-chat-font-btn" onclick="window.multiview.changeChatFontSize(${i}, 1)" title="채팅 글씨 확대" aria-label="채팅 글씨 확대">A+</button>
+            ` : ''}
+            <button type="button" class="slot-chat-mob-btn is-overlay-only" id="slot-chat-side-btn-${i}" onclick="window.multiview.toggleMobileChatSide(${i})" title="${sideTitle}">${sideIcon}</button>
+            <button type="button" class="slot-chat-mob-btn slot-chat-opacity-btn is-overlay-only" id="slot-chat-opacity-btn-${i}" onclick="window.multiview.cycleMobileChatOpacity(${i})" title="채팅 투명도 조절 (약/중/강)">${opLabel}</button>
+            <button type="button" class="slot-chat-mob-btn" id="slot-chat-mode-btn-${i}" onclick="window.multiview.toggleMobileChatMode(${i})" title="${modeTitle}">${dockOverlayIcon}</button>
+            <button type="button" class="slot-chat-mob-btn is-close" onclick="window.multiview.toggleSlotChat(${i})" title="닫기">${ICONS.close}</button>
+          </div>
+          <div class="slot-chat-desktop-ctrls" style="display: flex; align-items: center; gap: 3px; flex-shrink: 0;">
             <!-- Font size controls (Requirement 4: 글씨 및 이모티콘 크기 동시 조절) -->
             <div class="chat-font-ctrls" style="display: inline-flex; align-items: center; background: rgba(0,0,0,0.35); border-radius: 4px; padding: 1px 2px; border: 1px solid rgba(255,255,255,0.08); margin-right: 2px;">
               <button class="chat-col-btn" onclick="window.multiview.changeChatFontSize(${i}, -1)" title="채팅 글씨 및 이모티콘 축소" style="font-size: 10px; width: 18px; height: 18px; padding: 0; font-weight: 800;">A-</button>
               <span id="chat-font-display-${i}" style="font-size: 9.5px; color: var(--accent-color); padding: 0 2px; font-weight: 700; min-width: 14px; text-align: center;">${chatFontSize}</span>
               <button class="chat-col-btn" onclick="window.multiview.changeChatFontSize(${i}, 1)" title="채팅 글씨 및 이모티콘 확대" style="font-size: 11px; width: 18px; height: 18px; padding: 0; font-weight: 800;">A+</button>
             </div>
-            ${slot.type === 'youtube' ? `
+            ${isYT ? `
               <button class="chat-col-btn chat-scroll-lock-btn ${slot.autoScroll !== false ? 'locked' : ''}" id="chat-lock-btn-${i}" onclick="window.multiview.scrollToBottom(${i})" title="최신 채팅 아래로 고정" style="${slot.isLive ? '' : 'display:none;'}">
                 ${ICONS.arrowDownToBottom}
               </button>
@@ -3021,8 +3753,9 @@ class MultiViewManager {
             <button class="slot-header-icon-btn btn-close" onclick="window.multiview.toggleSlotChat(${i})" title="닫기">${ICONS.close}</button>
           </div>
         </div>
+        ${ytMobTabsHtml}
         <div class="slot-chat-messages" id="slot-chat-messages-${i}" style="font-size: ${chatFontSize}px;" onscroll="window.multiview.handleChatScroll(${i})">
-          <div class="chat-empty-hint">${slot.type === 'youtube' ? (slot.isLive ? '유튜브 실시간 채팅을 불러오는 중...' : '유튜브 댓글을 불러오는 중...') : (slot.type === 'vod' ? '다시보기 채팅 동기화 대기 중...' : '실시간 채팅 수신 중...')}</div>
+          <div class="chat-empty-hint">${isYT ? (slot.isLive ? '유튜브 실시간 채팅을 불러오는 중...' : '유튜브 댓글을 불러오는 중...') : (slot.type === 'vod' ? '다시보기 채팅 동기화 대기 중...' : '실시간 채팅 수신 중...')}</div>
         </div>
         <button class="chat-scroll-bottom-toast" id="chat-bottom-btn-${i}" onclick="window.multiview.scrollToBottom(${i})">
           <span>최신 채팅으로 고정</span>
@@ -3035,9 +3768,28 @@ class MultiViewManager {
   changeChatFontSize(slotIndex, delta) {
     const slot = this.slots[slotIndex];
     if (!slot) return;
-    const curSize = slot.chatFontSize || 12;
-    const newSize = Math.max(9, Math.min(24, curSize + delta));
+    const isMob = this.isMobileUI();
+    const curSize = isMob ? (this.mobileChatFontSize || slot.chatFontSize || 12) : (slot.chatFontSize || 12);
+    const minSz = isMob ? 11 : 9;
+    const maxSz = isMob ? 18 : 24;
+    const newSize = Math.max(minSz, Math.min(maxSz, curSize + delta));
     slot.chatFontSize = newSize;
+
+    if (isMob) {
+      this.mobileChatFontSize = newSize;
+      try { localStorage.setItem('thechzzk_mob_chat_font', String(newSize)); } catch (_) {}
+      this.slots.forEach((s, idx) => {
+        if (!s) return;
+        s.chatFontSize = newSize;
+        const msgEl = document.getElementById(`slot-chat-messages-${idx}`);
+        if (msgEl) msgEl.style.fontSize = `${newSize}px`;
+        const dispEl = document.getElementById(`chat-font-display-${idx}`);
+        if (dispEl) dispEl.textContent = `${newSize}`;
+      });
+      this.extendMobileChatOverlayControlsTimer(slotIndex);
+      if (window.app) window.app.showToast(`채팅 글씨 크기: ${newSize}px`, 'info', 1000);
+      return;
+    }
 
     const messagesEl = document.getElementById(`slot-chat-messages-${slotIndex}`);
     if (messagesEl) {
@@ -3047,6 +3799,196 @@ class MultiViewManager {
     if (displayEl) {
       displayEl.textContent = `${newSize}`;
     }
+  }
+
+  extendMobileChatOverlayControlsTimer(slotIndex) {
+    if (!this.isMobileUI()) return;
+    const slotEl = (this.slots[slotIndex] && this.slots[slotIndex].slotEl) || document.getElementById(`slot-${slotIndex}`);
+    const col = slotEl ? slotEl.querySelector('.slot-chat-column.is-mob-overlay') : null;
+    if (!col) return;
+    col.classList.add('chat-controls-active');
+    if (this._chatCtrlTimers[slotIndex]) {
+      clearTimeout(this._chatCtrlTimers[slotIndex]);
+    }
+    this._chatCtrlTimers[slotIndex] = setTimeout(() => {
+      this._chatCtrlTimers[slotIndex] = null;
+      const curCol = (this.slots[slotIndex] && this.slots[slotIndex].slotEl)
+        ? this.slots[slotIndex].slotEl.querySelector('.slot-chat-column.is-mob-overlay')
+        : document.getElementById(`slot-chat-${slotIndex}`);
+      if (curCol) curCol.classList.remove('chat-controls-active');
+    }, 4000);
+  }
+
+  bindMobileChatOverlayTap(chatColEl, slot) {
+    if (!chatColEl || chatColEl._mobTapBound) return;
+    chatColEl._mobTapBound = true;
+    let pDownX = 0;
+    let pDownY = 0;
+    let pMoved = false;
+
+    chatColEl.addEventListener('pointerdown', (e) => {
+      if (!this.isMobileUI() || !chatColEl.classList.contains('is-mob-overlay')) return;
+      pDownX = e.clientX;
+      pDownY = e.clientY;
+      pMoved = false;
+    }, { passive: true });
+
+    chatColEl.addEventListener('pointermove', (e) => {
+      if (!this.isMobileUI() || !chatColEl.classList.contains('is-mob-overlay')) return;
+      if (Math.abs(e.clientX - pDownX) > 12 || Math.abs(e.clientY - pDownY) > 12) {
+        pMoved = true;
+      }
+    }, { passive: true });
+
+    chatColEl.addEventListener('pointerup', (e) => {
+      if (!this.isMobileUI() || !chatColEl.classList.contains('is-mob-overlay')) return;
+      if (e.target.closest('button, a, input, select, .slot-yt-mob-tabs, .slot-chat-mob-ctrls, .slot-yt-mob-rel-item')) return;
+      const dx = Math.abs(e.clientX - pDownX);
+      const dy = Math.abs(e.clientY - pDownY);
+      if (pMoved || dx >= 8 || dy >= 8) return;
+      const liveIdx = this.slots.indexOf(slot);
+      if (liveIdx === -1) return;
+      if (chatColEl.classList.contains('chat-controls-active')) {
+        chatColEl.classList.remove('chat-controls-active');
+        if (this._chatCtrlTimers[liveIdx]) {
+          clearTimeout(this._chatCtrlTimers[liveIdx]);
+          this._chatCtrlTimers[liveIdx] = null;
+        }
+      } else {
+        this.extendMobileChatOverlayControlsTimer(liveIdx);
+      }
+    }, { passive: true });
+  }
+
+  switchYouTubeSlotPanelTab(slotIndex, tab) {
+    const slot = this.slots[slotIndex];
+    if (!slot || slot.type !== 'youtube') return;
+    if (tab !== 'comments' && tab !== 'info' && tab !== 'related') return;
+    slot.ytPanelTab = tab;
+
+    const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+    if (slotEl) {
+      slotEl.querySelectorAll('.slot-yt-mob-tab').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.tab === tab);
+      });
+    }
+    this.extendMobileChatOverlayControlsTimer(slotIndex);
+
+    if (tab === 'comments') {
+      if (slot.isLive) {
+        this.loadYouTubeLiveChat(slotIndex);
+      } else {
+        this.loadYouTubeSlotComments(slotIndex);
+      }
+    } else if (tab === 'info') {
+      this.renderYouTubeSlotInfoPanel(slotIndex);
+    } else if (tab === 'related') {
+      this.renderYouTubeSlotMobRelatedPanel(slotIndex);
+    }
+  }
+
+  async renderYouTubeSlotInfoPanel(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.videoId) return;
+    const container = document.getElementById(`slot-chat-messages-${slotIndex}`);
+    if (!container) return;
+
+    const targetVid = slot.videoId;
+    if (!slot.ytVideoInfo || slot.ytVideoInfo.videoId !== targetVid) {
+      container.innerHTML = '<div class="chat-empty-hint">영상 세부정보를 불러오는 중...</div>';
+      try {
+        const res = await fetch(`/api/youtube/video-meta/${encodeURIComponent(targetVid)}`);
+        const data = await res.json();
+        if (slot.videoId !== targetVid) return;
+        if (data && data.success) {
+          slot.ytVideoInfo = data;
+          if (!slot.channelId && data.channelId) slot.channelId = data.channelId;
+          if ((!slot.channelName || slot.channelName === 'YouTube') && data.channelName) slot.channelName = data.channelName;
+        } else {
+          slot.ytVideoInfo = { videoId: targetVid, title: slot.title, channelName: slot.channelName, viewCount: '', dateText: '', description: '' };
+        }
+      } catch (_) {
+        if (slot.videoId !== targetVid) return;
+        slot.ytVideoInfo = { videoId: targetVid, title: slot.title, channelName: slot.channelName, viewCount: '', dateText: '', description: '' };
+      }
+    }
+
+    if ((slot.ytPanelTab || 'comments') !== 'info') return;
+    const info = slot.ytVideoInfo || {};
+    const title = escapeHtml(info.title || slot.title || '제목 없음');
+    const chName = escapeHtml(info.channelName || slot.channelName || '채널');
+    const stats = [info.viewCount, info.dateText].filter(Boolean).map(escapeHtml).join(' · ');
+    const desc = (info.description || '').trim();
+    container.innerHTML = `
+      <div class="slot-yt-mob-info-card">
+        <div class="slot-yt-mob-info-title">${title}</div>
+        <button type="button" class="slot-yt-mob-info-channel" onclick="event.stopPropagation(); window.multiview.openSlotChannel(${slotIndex});">
+          ${ICONS.channelNav}
+          <span>${chName}</span>
+        </button>
+        ${stats ? `<div class="slot-yt-mob-info-stats">${stats}</div>` : ''}
+        <div class="slot-yt-mob-info-desc">${desc ? this.formatYouTubeRichText(desc, slotIndex) : '<span style="color:var(--text-dim);">등록된 영상 설명이 없습니다.</span>'}</div>
+      </div>
+    `;
+  }
+
+  async renderYouTubeSlotMobRelatedPanel(slotIndex, forceRefresh = false) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.videoId) return;
+    const container = document.getElementById(`slot-chat-messages-${slotIndex}`);
+    if (!container) return;
+
+    const targetVid = slot.videoId;
+    if (forceRefresh || !Array.isArray(slot.ytRelatedVideos) || slot.ytRelatedVideos.length === 0) {
+      container.innerHTML = '<div class="chat-empty-hint">관련 영상을 불러오는 중...</div>';
+      try {
+        const res = await fetch(`/api/youtube/related/${encodeURIComponent(targetVid)}?limit=20`);
+        const data = await res.json();
+        if (slot.videoId !== targetVid) return;
+        if (data && data.success && Array.isArray(data.videos)) {
+          slot.ytRelatedVideos = data.videos;
+        }
+      } catch (_) {}
+    }
+
+    if ((slot.ytPanelTab || 'comments') !== 'related') return;
+    const list = Array.isArray(slot.ytRelatedVideos) ? slot.ytRelatedVideos : [];
+    if (list.length === 0) {
+      container.innerHTML = '<div class="chat-empty-hint">관련 영상이 없습니다.</div>';
+      return;
+    }
+
+    const itemsHtml = list.map((v) => {
+      const vid = escapeHtml(v.videoId || '');
+      const title = escapeHtml(v.title || '제목 없음');
+      const ch = escapeHtml(v.channelName || '');
+      const dur = escapeHtml(v.duration || '');
+      const thumb = escapeHtml(v.thumbnail || `https://i.ytimg.com/vi/${vid}/hqdefault.jpg`);
+      return `
+        <div class="slot-yt-mob-rel-item" onclick="event.stopPropagation(); window.multiview.playRelatedFromSidebar(${slotIndex}, '${vid}');">
+          <div class="slot-yt-mob-rel-thumb">
+            <img src="${thumb}" onerror="this.src='./static/img/favicon.png'" alt="${title}" loading="lazy">
+            ${dur ? `<span class="slot-yt-mob-rel-dur">${dur}</span>` : ''}
+          </div>
+          <div class="slot-yt-mob-rel-info">
+            <div class="slot-yt-mob-rel-title">${title}</div>
+            ${ch ? `<div class="slot-yt-mob-rel-ch">${ch}</div>` : ''}
+          </div>
+          <button type="button" class="slot-yt-mob-rel-add" title="새 슬롯에 추가" aria-label="새 슬롯에 추가" onclick="event.stopPropagation(); window.multiview.openRelatedInNewSlot(${slotIndex}, '${vid}');">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = `<div class="slot-yt-mob-rel-list">${itemsHtml}</div>`;
+  }
+
+  openRelatedInNewSlot(slotIndex, videoId) {
+    const slot = this.slots[slotIndex];
+    const items = (slot && Array.isArray(slot.ytRelatedVideos)) ? slot.ytRelatedVideos : [];
+    const target = items.find(v => v.videoId === videoId) || { videoId };
+    this.addYouTubeToFirstAvailableSlot(target.videoId, target.title || '', target.channelName || '', target.channelId || '', target.thumbnail || '', false);
   }
 
   getSlotHTML(slot) {
@@ -3086,13 +4028,56 @@ class MultiViewManager {
     }
   }
 
-  addStreamToFirstAvailableSlot(channelId) {
-    let target = this.slots.findIndex(s => !s.active);
-    if (target === -1) {
-      // All existing slots are occupied -> dynamically add a new slot!
-      this.addNewSlot(false);
-      target = this.slots.length - 1;
+  getStreamDedupeKey(type, id) {
+    if (!type || !id) return '';
+    return `${type}:${String(id).trim()}`;
+  }
+
+  findExistingSlotByKey(key, excludeIndex = -1) {
+    if (!key) return -1;
+    for (let i = 0; i < this.slots.length; i++) {
+      if (i === excludeIndex) continue;
+      const s = this.slots[i];
+      if (!s || !s.active) continue;
+      let sk = '';
+      if (s.type === 'live' && s.channelId) sk = `chzzk:live:${s.channelId}`;
+      else if (s.type === 'vod' && s.videoNo) sk = `chzzk:vod:${s.videoNo}`;
+      else if (s.type === 'clip' && s.clipUID) sk = `chzzk:clip:${s.clipUID}`;
+      else if (s.type === 'youtube' && s.videoId) sk = `youtube:${s.videoId}`;
+      if (sk === key) return i;
     }
+    return -1;
+  }
+
+  focusExistingDuplicateSlot(existingIndex) {
+    const slot = this.slots[existingIndex];
+    if (!slot) return;
+    if (window.app && typeof window.app.switchTab === 'function') {
+      window.app.switchTab('multiview');
+    }
+    const slotEl = slot.slotEl || document.getElementById(`slot-${existingIndex}`);
+    if (slotEl) {
+      slotEl.classList.remove('slot-dup-highlight');
+      void slotEl.offsetWidth;
+      slotEl.classList.add('slot-dup-highlight');
+      setTimeout(() => slotEl.classList.remove('slot-dup-highlight'), 1200);
+    }
+    if (this.isMobileUI()) {
+      this.wakeMobileSlotUI(existingIndex);
+    }
+    if (window.app && typeof window.app.showToast === 'function') {
+      window.app.showToast('이미 멀티뷰에 열려 있는 방송입니다.', 'info');
+    }
+  }
+
+  addStreamToFirstAvailableSlot(channelId) {
+    const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('chzzk:live', channelId));
+    if (dupIdx !== -1) {
+      this.focusExistingDuplicateSlot(dupIdx);
+      return;
+    }
+    const target = this.ensureSlotForLoad(-1);
+    if (target < 0) return;
     this.loadStreamIntoSlot(target, channelId);
   }
 
@@ -3103,36 +4088,44 @@ class MultiViewManager {
   }
 
   async loadStreamIntoSlot(slotIndex, channelId) {
-    if (slotIndex >= this.slotCount) return;
+    const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('chzzk:live', channelId), slotIndex);
+    if (dupIdx !== -1) {
+      this.focusExistingDuplicateSlot(dupIdx);
+      return;
+    }
+    slotIndex = this.ensureSlotForLoad(slotIndex);
+    if (slotIndex < 0) return;
 
     const slot = this.slots[slotIndex];
-    if (slot) {
-      this.destroySlotStream(slot);
-      const known = (window.app && Array.isArray(window.app.lives))
-        ? window.app.lives.find(l => l.channelId === channelId)
-        : null;
-      slot.type = 'live';
-      slot.active = true;
-      slot.isLoading = true;
-      slot.channelId = channelId;
-      slot.lastChannelId = channelId;
-      if (known) {
-        slot.channelName = known.channelName || slot.channelName;
-        slot.title = known.liveTitle || slot.title;
-      }
-      slot.hasError = false;
-      slot.adultBlocked = false;
-      slot.drmBlocked = false;
-      slot.paidBlocked = false;
-      slot.needsLogin = false;
-      slot.isDrm = false;
-      slot.drmInfo = null;
-      slot.officialUrl = null;
-      slot.errorMessage = null;
-      this.renderSlots();
-    }
-
     try {
+      if (slot) {
+        this.destroySlotStream(slot);
+        const known = (window.app && Array.isArray(window.app.lives))
+          ? window.app.lives.find(l => l.channelId === channelId)
+          : null;
+        slot.type = 'live';
+        slot.active = true;
+        slot._pendingLoad = false;
+        slot.isLoading = true;
+        slot.channelId = channelId;
+        slot.lastChannelId = channelId;
+        if (known) {
+          slot.channelName = known.channelName || slot.channelName;
+          slot.title = known.liveTitle || slot.title;
+          slot.categoryValue = known.categoryValue || known.liveCategoryValue || slot.categoryValue || '';
+        }
+        slot.hasError = false;
+        slot.adultBlocked = false;
+        slot.drmBlocked = false;
+        slot.paidBlocked = false;
+        slot.needsLogin = false;
+        slot.isDrm = false;
+        slot.drmInfo = null;
+        slot.officialUrl = null;
+        slot.errorMessage = null;
+        this.renderSlots();
+      }
+
       const res = await fetch(`/api/live/${channelId}`);
       const data = await res.json();
       const masterUrl = data.streamUrl || data.masterUrl;
@@ -3206,6 +4199,7 @@ class MultiViewManager {
       slot.lastChannelName = data.channelName;
       slot.title = data.title;
       slot.lastTitle = data.title;
+      slot.categoryValue = data.categoryValue || data.liveCategoryValue || data.category || slot.categoryValue || '';
       slot.masterUrl = data.masterUrl || masterUrl;
       slot.hlsUrl = data.hlsUrl || '';
       slot.isDrm = Boolean(data.drm);
@@ -3288,11 +4282,13 @@ class MultiViewManager {
       this.updateAudioMixerBadge();
       this.startVuMeterLoop();
       this.saveMultiviewState();
+      this.syncAndroidPlaybackState();
     } catch (err) {
       console.error('loadStreamIntoSlot error:', err);
       const s = this.slots[slotIndex];
       if (s) {
         s.active = true;
+        s._pendingLoad = false;
         s.isLoading = false;
         s.channelId = channelId;
         s.lastChannelId = channelId;
@@ -3302,16 +4298,23 @@ class MultiViewManager {
       }
       this.sendDiagnosticLog('LOAD', 'ERROR', `${err.name || 'Error'}: ${err.message || err}`, slotIndex, channelId);
       if (window.app) window.app.showToast(`방송 로드 오류: ${err.message || err}`, 'error');
+    } finally {
+      if (slot) slot._pendingLoad = false;
+      this.syncAndroidPlaybackState();
     }
   }
 
   async loadVodIntoSlot(slotIndex, videoNo, videoTitle, channelName, channelId) {
+    let slot = null;
     try {
-      if (slotIndex >= this.slotCount) {
-        this.addNewSlot(false);
-        slotIndex = this.slotCount - 1;
+      const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('chzzk:vod', videoNo), slotIndex);
+      if (dupIdx !== -1) {
+        this.focusExistingDuplicateSlot(dupIdx);
+        return;
       }
-      const slot = this.slots[slotIndex];
+      slotIndex = this.ensureSlotForLoad(slotIndex);
+      if (slotIndex < 0) return;
+      slot = this.slots[slotIndex];
       this.destroySlotStream(slot);
 
       slot.type = 'vod';
@@ -3320,6 +4323,7 @@ class MultiViewManager {
       slot.channelName = channelName || '다시보기';
       slot.title = videoTitle || 'VOD';
       slot.active = true;
+      slot._pendingLoad = false;
 
       const res = await fetch(`/api/videos/${videoNo}/playback`);
       const data = await res.json();
@@ -3455,32 +4459,58 @@ class MultiViewManager {
     } catch (e) {
       console.error(e);
       if (window.app) window.app.showToast('다시보기 로드 중 오류가 발생했습니다.', 'error');
+    } finally {
+      if (slot) slot._pendingLoad = false;
+      this.syncAndroidPlaybackState();
     }
   }
 
   async loadClipIntoSlot(slotIndex, clipUID, clipTitle, clipList = [], clipIndex = -1, channelName = '') {
+    let slot = null;
     try {
-      if (slotIndex >= this.slotCount) {
-        this.addNewSlot(false);
-        slotIndex = this.slotCount - 1;
+      const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('chzzk:clip', clipUID), slotIndex);
+      if (dupIdx !== -1) {
+        this.focusExistingDuplicateSlot(dupIdx);
+        return;
       }
-      const slot = this.slots[slotIndex];
+      slotIndex = this.ensureSlotForLoad(slotIndex);
+      if (slotIndex < 0) return;
+      slot = this.slots[slotIndex];
       this.destroySlotStream(slot);
 
       slot.type = 'clip';
       slot.clipUID = clipUID;
-      slot.clipList = clipList || [];
-      slot.clipIndex = clipIndex >= 0 ? clipIndex : (clipList.findIndex(c => c.clipUID === clipUID) || 0);
-      slot.channelName = channelName || (clipList[slot.clipIndex] ? (clipList[slot.clipIndex].streamerName || clipList[slot.clipIndex].channelName) : '클립');
-      slot.title = clipTitle || (clipList[slot.clipIndex] ? clipList[slot.clipIndex].clipTitle : '클립');
+      slot.clipList = Array.isArray(clipList) ? clipList : [];
+      const foundIdx = slot.clipList.findIndex(c => c && c.clipUID === clipUID);
+      slot.clipIndex = clipIndex >= 0 ? clipIndex : (foundIdx >= 0 ? foundIdx : 0);
+      const curClip = slot.clipList[slot.clipIndex] || null;
+      const resolvedChName = channelName
+        || (curClip && (curClip.channelName || curClip.streamerName || (curClip.ownerChannel && curClip.ownerChannel.channelName)))
+        || '클립';
+      const resolvedChId = (curClip && (curClip.ownerChannelId || (curClip.ownerChannel && curClip.ownerChannel.channelId))) || null;
+      slot.channelName = resolvedChName;
+      slot.channelId = resolvedChId;
+      slot.categoryValue = (curClip && curClip.clipCategory) || '';
+      slot.title = clipTitle || (curClip ? curClip.clipTitle : '클립');
       slot.active = true;
+      slot._pendingLoad = false;
 
       const res = await fetch(`/api/clips/${clipUID}/playback`);
       const data = await res.json();
       if (!data.success || !data.primaryMp4Url) {
+        slot.active = false;
+        this.renderSlots();
         if (window.app) window.app.showToast(data.error || '클립 주소를 불러올 수 없습니다.', 'error');
         return;
       }
+      if (data.ownerChannel) {
+        if (data.ownerChannel.channelName) slot.channelName = data.ownerChannel.channelName;
+        if (data.ownerChannel.channelId) slot.channelId = data.ownerChannel.channelId;
+      }
+      if (data.clipTitle && !clipTitle) {
+        slot.title = data.clipTitle;
+      }
+      this.syncSlotHeaderDOM(slotIndex);
 
       const initAudio = this._resolveInitialSlotAudio(slot, slotIndex, false);
 
@@ -3534,6 +4564,27 @@ class MultiViewManager {
     } catch (e) {
       console.error(e);
       if (window.app) window.app.showToast('클립 로드 실패', 'error');
+    } finally {
+      if (slot) slot._pendingLoad = false;
+      this.syncAndroidPlaybackState();
+    }
+  }
+
+  syncSlotHeaderDOM(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot) return;
+    const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+    if (!slotEl) return;
+    const mobileHeader = slotEl.querySelector('.slot-mobile-header');
+    if (mobileHeader) {
+      mobileHeader.innerHTML = this.getMobileSlotHeaderHTML(slot);
+    }
+    const chEl = slotEl.querySelector('.slot-overlay-top .slot-channel-name');
+    if (chEl) chEl.textContent = slot.channelName || '';
+    const titleEl = slotEl.querySelector('.slot-overlay-top .slot-title');
+    if (titleEl) {
+      titleEl.textContent = slot.title || '';
+      titleEl.title = slot.title || '';
     }
   }
 
@@ -3544,7 +4595,8 @@ class MultiViewManager {
     if (nextIdx < 0) nextIdx = slot.clipList.length - 1;
     const c = slot.clipList[nextIdx];
     if (c) {
-      this.loadClipIntoSlot(slotIndex, c.clipUID, c.clipTitle, slot.clipList, nextIdx, c.streamerName || slot.channelName);
+      const nextChName = c.channelName || c.streamerName || (c.ownerChannel && c.ownerChannel.channelName) || '';
+      this.loadClipIntoSlot(slotIndex, c.clipUID, c.clipTitle, slot.clipList, nextIdx, nextChName);
     }
   }
 
@@ -3555,18 +4607,113 @@ class MultiViewManager {
     if (nextIdx >= slot.clipList.length) nextIdx = 0;
     const c = slot.clipList[nextIdx];
     if (c) {
-      this.loadClipIntoSlot(slotIndex, c.clipUID, c.clipTitle, slot.clipList, nextIdx, c.streamerName || slot.channelName);
+      const nextChName = c.channelName || c.streamerName || (c.ownerChannel && c.ownerChannel.channelName) || '';
+      this.loadClipIntoSlot(slotIndex, c.clipUID, c.clipTitle, slot.clipList, nextIdx, nextChName);
     }
+  }
+
+  prevShortInSlot(slotIndex) {
+    this.switchShortInSlot(slotIndex, -1);
+  }
+
+  nextShortInSlot(slotIndex) {
+    this.switchShortInSlot(slotIndex, 1);
+  }
+
+  async switchShortInSlot(slotIndex, delta = 1) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.active || slot.type !== 'youtube') return;
+    if (!Array.isArray(slot.shortsQueue) || slot.shortsQueue.length <= 1) {
+      try {
+        const res = await fetch('/api/youtube/shorts?page=0');
+        const data = await res.json();
+        if (data && Array.isArray(data.shorts) && data.shorts.length > 0) {
+          slot.shortsQueue = data.shorts;
+          const curIdx = data.shorts.findIndex(s => (s.videoId || s.id) === slot.videoId);
+          slot.shortsQueueIndex = curIdx >= 0 ? curIdx : 0;
+        }
+      } catch (_) {}
+    }
+    const q = Array.isArray(slot.shortsQueue) ? slot.shortsQueue : [];
+    if (q.length <= 1) {
+      if (window.app) window.app.showToast('전환할 다른 쇼츠 목록이 없습니다.', 'info');
+      return;
+    }
+    let nextIdx = (typeof slot.shortsQueueIndex === 'number' ? slot.shortsQueueIndex : 0) + delta;
+    if (nextIdx < 0) nextIdx = q.length - 1;
+    if (nextIdx >= q.length) nextIdx = 0;
+    const item = q[nextIdx];
+    const nextVid = item && (item.videoId || item.id);
+    if (!nextVid) return;
+
+    slot.shortsQueueIndex = nextIdx;
+    slot.videoId = nextVid;
+    slot.title = item.title || 'YouTube Shorts';
+    slot.channelName = item.channelName || 'YouTube';
+    slot.channelId = item.channelId || null;
+    slot.thumbnail = item.thumbnail || `https://i.ytimg.com/vi/${nextVid}/hqdefault.jpg`;
+    slot.duration = 0;
+    slot.currentTime = 0;
+    slot.isLive = false;
+    slot.ytEnded = false;
+    slot.ytVideoInfo = null;
+    slot.ytRelatedVideos = null;
+    slot.isPlaying = true;
+    this.syncSlotHeaderDOM(slotIndex);
+
+    if (slot.iframeEl && slot.iframeEl.contentWindow) {
+      try {
+        const masterVol = (window.app && typeof window.app.masterYTVolume === 'number') ? window.app.masterYTVolume : 1.0;
+        const effMuted = this.isSlotEffectivelyMuted(slot);
+        slot.iframeEl.contentWindow.postMessage({
+          action: 'loadVideo',
+          videoId: nextVid,
+          startSeconds: 0,
+          muted: effMuted,
+          volume: effMuted ? 0 : Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * masterVol * 100),
+          slotIndex
+        }, '*');
+      } catch (_) {
+        this.loadYouTubeIntoSlot(slotIndex, nextVid, slot.title, slot.channelName, slot.channelId || '', slot.thumbnail, false, {
+          isShort: true,
+          shortsQueue: q,
+          shortsQueueIndex: nextIdx
+        });
+      }
+    } else {
+      this.loadYouTubeIntoSlot(slotIndex, nextVid, slot.title, slot.channelName, slot.channelId || '', slot.thumbnail, false, {
+        isShort: true,
+        shortsQueue: q,
+        shortsQueueIndex: nextIdx
+      });
+    }
+
+    if (!slot.channelId || !slot.channelName || slot.channelName === 'YouTube') {
+      fetch(`/api/youtube/video-meta/${encodeURIComponent(nextVid)}`)
+        .then(r => r.json())
+        .then(meta => {
+          if (!meta || !meta.success || slot.videoId !== nextVid) return;
+          if (meta.channelId) slot.channelId = meta.channelId;
+          if (meta.channelName) slot.channelName = meta.channelName;
+          this.syncSlotHeaderDOM(slotIndex);
+        })
+        .catch(() => {});
+    }
+    this.saveMultiviewState();
   }
 
   // ================= YouTube Video Slot Player =================
   loadYouTubeIntoSlot(slotIndex, videoId, videoTitle, channelName, channelId = '', thumbnail = '', switchTab = true, playlistOptions = null) {
+    let slot = null;
     try {
-      if (slotIndex >= this.slotCount) {
-        this.addNewSlot(false);
-        slotIndex = this.slotCount - 1;
+      const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('youtube', videoId), slotIndex);
+      if (dupIdx !== -1) {
+        this.focusExistingDuplicateSlot(dupIdx);
+        return;
       }
-      const slot = this.slots[slotIndex];
+      slotIndex = this.ensureSlotForLoad(slotIndex);
+      if (slotIndex < 0) return;
+      slot = this.slots[slotIndex];
       const wasChatOpen = !!slot.chatOpen;
       const prevLoop = !!slot.ytLoop;
       const prevQuality = slot.ytQuality || -1;
@@ -3582,7 +4729,13 @@ class MultiViewManager {
       slot.currentTime = 0;
       slot.isPlaying = true;
       slot.isLive = Boolean(playlistOptions && playlistOptions.isLive);
+      slot.isShort = Boolean(playlistOptions && playlistOptions.isShort);
+      slot.shortsQueue = (playlistOptions && Array.isArray(playlistOptions.shortsQueue)) ? playlistOptions.shortsQueue.slice() : [];
+      slot.shortsQueueIndex = (playlistOptions && typeof playlistOptions.shortsQueueIndex === 'number')
+        ? playlistOptions.shortsQueueIndex
+        : slot.shortsQueue.findIndex(s => (s.videoId || s.id) === videoId);
       slot.active = true;
+      slot._pendingLoad = false;
 
       // Playlist configuration (Requirement 2)
       if (playlistOptions && playlistOptions.playlistId) {
@@ -3619,7 +4772,8 @@ class MultiViewManager {
       // YouTube playback options & end-screen state
       slot.ytEnded = false;
       slot.ytRelatedVideos = null;
-      slot.ytLoop = prevLoop;
+      slot.ytVideoInfo = null;
+      slot.ytLoop = slot.isShort ? true : prevLoop;
       slot.ytQuality = prevQuality;
       slot._ytAudioSynced = false;
       slot.ytSubtitlesEnabled = false;
@@ -3634,7 +4788,10 @@ class MultiViewManager {
       const iframe = document.createElement('iframe');
       iframe.referrerPolicy = 'strict-origin-when-cross-origin';
       if (window.webBackendPolyfill && window.webBackendPolyfill.isStaticWeb()) {
-        iframe.srcdoc = window.webBackendPolyfill.generateYoutubeEmbedHtml(videoId, slotIndex, true);
+        iframe.srcdoc = window.webBackendPolyfill.generateYoutubeEmbedHtml(videoId, slotIndex, true, 0, {
+          loop: slot.ytLoop,
+          isShort: slot.isShort
+        });
       } else {
         iframe.src = `/api/youtube/embed/${encodeURIComponent(videoId)}?slot=${slotIndex}&autoplay=1`;
       }
@@ -3711,16 +4868,69 @@ class MultiViewManager {
     } catch (e) {
       console.error('loadYouTubeIntoSlot error:', e);
       if (window.app) window.app.showToast('유튜브 재생 중 오류가 발생했습니다.', 'error');
+    } finally {
+      if (slot) slot._pendingLoad = false;
+      this.syncAndroidPlaybackState();
     }
   }
 
   addYouTubeToFirstAvailableSlot(videoId, videoTitle, channelName, channelId = '', thumbnail = '', switchTab = true, playlistOptions = null) {
-    let target = this.slots.findIndex(s => !s.active);
-    if (target === -1) {
-      this.addNewSlot(false);
-      target = this.slots.length - 1;
+    const dupIdx = this.findExistingSlotByKey(this.getStreamDedupeKey('youtube', videoId));
+    if (dupIdx !== -1) {
+      this.focusExistingDuplicateSlot(dupIdx);
+      return;
     }
+    const target = this.ensureSlotForLoad(-1);
+    if (target < 0) return;
     this.loadYouTubeIntoSlot(target, videoId, videoTitle, channelName, channelId, thumbnail, switchTab, playlistOptions);
+  }
+
+  previewYouTubeSeek(slotIndex, percent) {
+    const slot = this.slots[slotIndex];
+    const sliderEl = document.getElementById(`slot-yt-slider-${slotIndex}`);
+    if (sliderEl) sliderEl._isDragging = true;
+    if (!slot || !slot.duration) return;
+    const pct = Math.max(0, Math.min(100, parseFloat(percent) || 0));
+    const targetSec = (pct / 100) * slot.duration;
+    const timeEl = document.getElementById(`slot-yt-time-${slotIndex}`);
+    if (timeEl && !slot.isLive) {
+      timeEl.textContent = `${this.formatSecs(targetSec)} / ${this.formatSecs(slot.duration)}`;
+    }
+    if (!this._ytSeekThrottle[slotIndex]) {
+      this._ytSeekThrottle[slotIndex] = setTimeout(() => {
+        this._ytSeekThrottle[slotIndex] = null;
+        this.seekYouTubeSlot(slotIndex, sliderEl ? sliderEl.value : pct);
+      }, 250);
+    }
+  }
+
+  commitYouTubeSeek(slotIndex, percent) {
+    if (this._ytSeekThrottle[slotIndex]) {
+      clearTimeout(this._ytSeekThrottle[slotIndex]);
+      this._ytSeekThrottle[slotIndex] = null;
+    }
+    const sliderEl = document.getElementById(`slot-yt-slider-${slotIndex}`);
+    if (sliderEl) sliderEl._isDragging = false;
+    this.seekYouTubeSlot(slotIndex, percent);
+  }
+
+  previewVodSeek(slotIndex, percent) {
+    const slot = this.slots[slotIndex];
+    const sliderEl = document.getElementById(`slot-vod-slider-${slotIndex}`);
+    if (sliderEl) sliderEl._isDragging = true;
+    if (!slot || !slot.videoEl || !slot.videoEl.duration) return;
+    const pct = Math.max(0, Math.min(100, parseFloat(percent) || 0));
+    const targetSec = (pct / 100) * slot.videoEl.duration;
+    const timeEl = document.getElementById(`slot-vod-time-${slotIndex}`);
+    if (timeEl) {
+      timeEl.textContent = `${this.formatSecs(targetSec)} / ${this.formatSecs(slot.videoEl.duration)}`;
+    }
+  }
+
+  commitVodSeek(slotIndex, percent) {
+    const sliderEl = document.getElementById(`slot-vod-slider-${slotIndex}`);
+    if (sliderEl) sliderEl._isDragging = false;
+    this.seekVodSlot(slotIndex, percent);
   }
 
   toggleYouTubeSlot(slotIndex) {
@@ -3736,6 +4946,7 @@ class MultiViewManager {
         slotIndex: slotIndex
       }, '*');
     } catch (e) {}
+    this.syncAndroidPlaybackState();
   }
 
   seekYouTubeSlot(slotIndex, percent) {
@@ -3776,6 +4987,31 @@ class MultiViewManager {
     if (!slot || !slot.iframeEl) return;
     const targetSec = Math.max(0, (slot.currentTime || 0) - seconds);
     this.seekYouTubeSlotSeconds(slotIndex, targetSec);
+  }
+
+  forwardYouTubeSlot(slotIndex, seconds = 10) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.iframeEl) return;
+    const dur = slot.duration || 0;
+    const rawTarget = (slot.currentTime || 0) + seconds;
+    const targetSec = dur > 0 ? Math.min(dur, rawTarget) : rawTarget;
+    this.seekYouTubeSlotSeconds(slotIndex, targetSec);
+  }
+
+  rewindVodSlot(slotIndex, seconds = 10) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.videoEl) return;
+    slot.videoEl.currentTime = Math.max(0, (slot.videoEl.currentTime || 0) - seconds);
+    if (slot.chatOpen && slot.type === 'vod') this.resetAndSeekVodChat(slot);
+  }
+
+  forwardVodSlot(slotIndex, seconds = 10) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.videoEl) return;
+    const dur = slot.videoEl.duration || 0;
+    const raw = (slot.videoEl.currentTime || 0) + seconds;
+    slot.videoEl.currentTime = dur > 0 ? Math.min(dur, raw) : raw;
+    if (slot.chatOpen && slot.type === 'vod') this.resetAndSeekVodChat(slot);
   }
 
   toggleYouTubeLoop(slotIndex) {
@@ -4067,6 +5303,7 @@ class MultiViewManager {
     }
     const btn = document.getElementById(`slot-play-btn-${slotIndex}`);
     if (btn) btn.innerHTML = slot.videoEl.paused ? ICONS.play : ICONS.pause;
+    this.syncAndroidPlaybackState();
   }
 
   captureSlotScreenshot(slotIndex) {
@@ -4315,6 +5552,12 @@ class MultiViewManager {
     slot.videoNo = null;
     slot.videoId = null;
     slot.isLive = false;
+    slot.isShort = false;
+    slot.shortsQueue = [];
+    slot.shortsQueueIndex = -1;
+    slot.ytVideoInfo = null;
+    slot.ytRelatedVideos = null;
+    slot.categoryValue = '';
     slot.clipUID = null;
     slot.clipList = [];
     slot.clipIndex = -1;
@@ -4336,6 +5579,7 @@ class MultiViewManager {
     slot._lastNonFatalLogAt = 0;
     slot._lastWatchdogAt = 0;
     slot.active = false;
+    slot._pendingLoad = false;
     slot.hasError = false;
     slot.adultBlocked = false;
     slot.drmBlocked = false;
@@ -4347,6 +5591,7 @@ class MultiViewManager {
     slot.errorMessage = null;
     slot.recordJobId = null;
     slot.recordStatus = null;
+    this.syncAndroidPlaybackState();
   }
 
   closeSlot(slotIndex) {
@@ -4358,8 +5603,8 @@ class MultiViewManager {
       this._soloState = { active: false, slotIndex: null, prevMuted: null };
     }
 
-    // If more than 1 slot, remove this slot so the grid contracts
-    if (this.slotCount > 1) {
+    // Remove slot when count > 1, OR always on mobile/APK (shrinking to clean 0-slot empty state)
+    if (this.slotCount > 1 || this.isMobileUI()) {
       this.slots.splice(slotIndex, 1);
       this.slots.forEach((s, idx) => { s.index = idx; });
       this.slotCount = this.slots.length;
@@ -4368,7 +5613,14 @@ class MultiViewManager {
       } else if (typeof this.lastFocusedMainIndex === 'number' && this.lastFocusedMainIndex > slotIndex) {
         this.lastFocusedMainIndex--;
       }
-      this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
+      if (this._lastInteractedSlotIndex === slotIndex) {
+        this._lastInteractedSlotIndex = null;
+      } else if (typeof this._lastInteractedSlotIndex === 'number' && this._lastInteractedSlotIndex > slotIndex) {
+        this._lastInteractedSlotIndex--;
+      }
+      if (!this.isMobileUI() && this.slotCount > 0) {
+        this.computePresetLayout(this.activePreset, { preserveMainFlags: true });
+      }
     }
 
     this.updateToolbarStateUI();
@@ -4384,6 +5636,10 @@ class MultiViewManager {
   }
 
   resetSlotToEmpty(slotIndex) {
+    if (this.isMobileUI()) {
+      this.closeSlot(slotIndex);
+      return;
+    }
     const slot = this.slots[slotIndex];
     if (!slot) return;
     this.destroySlotStream(slot);
@@ -4418,11 +5674,19 @@ class MultiViewManager {
       const btn = document.getElementById(`slot-play-btn-${slot.index}`);
       if (btn) btn.innerHTML = ICONS.pause;
       this.syncSlotVuBars(slot.index);
+      this.syncAndroidPlaybackState();
     });
     video.addEventListener('pause', () => {
       const btn = document.getElementById(`slot-play-btn-${slot.index}`);
       if (btn) btn.innerHTML = ICONS.play;
       this.syncSlotVuBars(slot.index);
+      this.syncAndroidPlaybackState();
+    });
+    video.addEventListener('ended', () => {
+      this.syncAndroidPlaybackState();
+    });
+    video.addEventListener('loadedmetadata', () => {
+      this.syncAndroidPlaybackState();
     });
 
     let stallStartTime = 0;
@@ -5243,9 +6507,21 @@ class MultiViewManager {
     if (!slot || !slotEl) return;
     this.syncSlotMainBadgeUI(slotIndex);
 
+    const activeCount = this.slots.filter(s => s && s.active).length;
+    const isFsOrPip = Boolean(
+      document.fullscreenElement ||
+      document.webkitFullscreenElement ||
+      document.documentElement.classList.contains('is-android-pip')
+    );
+    const suppressMobileBorder = this.isMobileUI() && (activeCount <= 1 || isFsOrPip);
+
+    if (this.playersGrid && this.isMobileUI()) {
+      this.playersGrid.classList.toggle('is-single-mobile-view', activeCount === 1 || isFsOrPip);
+    }
+
     const isAudioActive = Boolean(slot.active && (slot.videoEl || slot.iframeEl) && !this.isSlotEffectivelyMuted(slot));
     slotEl.classList.remove('audio-active-chzzk', 'audio-active-youtube');
-    if (isAudioActive) {
+    if (isAudioActive && !suppressMobileBorder) {
       slotEl.classList.add(slot.type === 'youtube' ? 'audio-active-youtube' : 'audio-active-chzzk');
     }
   }
@@ -5720,7 +6996,13 @@ class MultiViewManager {
 
   changeQuality(slotIndex, heightVal) {
     const slot = this.slots[slotIndex];
-    if (!slot || !slot.hls) return;
+    if (!slot) return;
+    if (!slot.hls) {
+      if (window.app && typeof window.app.showToast === 'function') {
+        window.app.showToast('자동 화질(ABR) 모드로 재생 중입니다.', 'info');
+      }
+      return;
+    }
     const targetHeight = parseInt(heightVal);
 
     if (targetHeight === -1) {
@@ -5744,7 +7026,7 @@ class MultiViewManager {
     }
   }
 
-  openSlotChannel(slotIndex) {
+  async openSlotChannel(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot) return;
     if (document.fullscreenElement) {
@@ -5752,10 +7034,24 @@ class MultiViewManager {
     }
     this.stopFullscreenIdleWatcher();
 
-    const chId = slot.channelId || '';
-    const chName = slot.channelName || '';
+    let chId = slot.channelId || '';
+    let chName = slot.channelName || '';
 
     if (slot.type === 'youtube') {
+      if (!chId && slot.videoId) {
+        try {
+          const res = await fetch(`/api/youtube/video-meta/${encodeURIComponent(slot.videoId)}`);
+          const data = await res.json();
+          if (data && data.success) {
+            if (data.channelId) { chId = data.channelId; slot.channelId = chId; }
+            if (data.channelName) { chName = data.channelName; slot.channelName = chName; }
+          }
+        } catch (_) {}
+      }
+      if (!chId && !chName) {
+        if (window.app) window.app.showToast('채널 정보를 찾을 수 없습니다.', 'warning');
+        return;
+      }
       if (window.app) window.app.switchTab('youtube');
       if (window.youtubeUI) {
         window.youtubeUI.openChannelView(chId, chName);
@@ -5773,10 +7069,20 @@ class MultiViewManager {
     if (!slotEl) return;
 
     const currentFs = document.fullscreenElement || document.webkitFullscreenElement;
+    const videoEl = slot && slot.videoEl;
+
     if (!currentFs) {
       const req = slotEl.requestFullscreen || slotEl.webkitRequestFullscreen;
       if (typeof req === 'function') {
-        Promise.resolve(req.call(slotEl)).catch(e => console.log('Fullscreen failed:', e));
+        Promise.resolve(req.call(slotEl)).catch((e) => {
+          if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+            try { videoEl.webkitEnterFullscreen(); } catch (_) {}
+          } else {
+            console.log('Fullscreen failed:', e);
+          }
+        });
+      } else if (videoEl && typeof videoEl.webkitEnterFullscreen === 'function') {
+        try { videoEl.webkitEnterFullscreen(); } catch (e) { console.log('iOS fullscreen failed:', e); }
       }
       if (slot && slot.active && slot.type === 'live' && slot.channelId && slot.chatOpen && !slot.chatSocket) {
         this.connectSlotChat(slot);
@@ -5791,6 +7097,8 @@ class MultiViewManager {
       const exit = document.exitFullscreen || document.webkitExitFullscreen;
       if (typeof exit === 'function') {
         Promise.resolve(exit.call(document)).catch(e => console.log('Exit fullscreen failed:', e));
+      } else if (videoEl && videoEl.webkitDisplayingFullscreen && typeof videoEl.webkitExitFullscreen === 'function') {
+        try { videoEl.webkitExitFullscreen(); } catch (_) {}
       }
     }
   }
@@ -5806,7 +7114,8 @@ class MultiViewManager {
       }
       clearTimeout(this._fsIdleTimer);
       this._fsIdleTimer = setTimeout(() => {
-        if (document.fullscreenElement === this._currentFsSlotEl && this._currentFsSlotEl) {
+        const fsNow = document.fullscreenElement || document.webkitFullscreenElement;
+        if (fsNow === this._currentFsSlotEl && this._currentFsSlotEl) {
           this._currentFsSlotEl.classList.add('fs-idle-hide');
         }
       }, 3000);
@@ -5815,6 +7124,7 @@ class MultiViewManager {
     this._fsMouseMoveHandler = resetTimer;
     slotEl.addEventListener('mousemove', this._fsMouseMoveHandler);
     slotEl.addEventListener('mousedown', this._fsMouseMoveHandler);
+    slotEl.addEventListener('touchstart', this._fsMouseMoveHandler, { passive: true });
     resetTimer();
   }
 
@@ -5825,6 +7135,7 @@ class MultiViewManager {
       if (this._fsMouseMoveHandler) {
         this._currentFsSlotEl.removeEventListener('mousemove', this._fsMouseMoveHandler);
         this._currentFsSlotEl.removeEventListener('mousedown', this._fsMouseMoveHandler);
+        this._currentFsSlotEl.removeEventListener('touchstart', this._fsMouseMoveHandler);
       }
       this._currentFsSlotEl = null;
     }
@@ -6115,7 +7426,9 @@ class MultiViewManager {
       const col = slotEl.querySelector('.slot-chat-column');
       if (col) {
         col.classList.toggle('collapsed', !slot.chatOpen);
-        if (slot.chatOpen) {
+        if (this.isMobileUI()) {
+          col.style.width = '';
+        } else if (slot.chatOpen) {
           col.style.width = `${slot.chatWidth || 250}px`;
         }
       }
@@ -6124,10 +7437,28 @@ class MultiViewManager {
     if (chatToggleBtn) {
       chatToggleBtn.classList.toggle('active', slot.chatOpen);
     }
+    const mobChatBtn = document.getElementById(`slot-mob-chat-${slotIndex}`);
+    if (mobChatBtn) {
+      mobChatBtn.classList.toggle('active', slot.chatOpen);
+    }
+    if (this.isMobileUI()) {
+      this.syncMobileSlotChatLayout(slotIndex);
+    }
 
     if (slot.chatOpen) {
       if (slot.type === 'youtube') {
-        if (slot.isLive) {
+        if (this.isMobileUI()) {
+          const tab = slot.ytPanelTab || 'comments';
+          if (tab === 'info') {
+            this.renderYouTubeSlotInfoPanel(slotIndex);
+          } else if (tab === 'related') {
+            this.renderYouTubeSlotMobRelatedPanel(slotIndex);
+          } else if (slot.isLive) {
+            this.loadYouTubeLiveChat(slotIndex);
+          } else {
+            this.loadYouTubeSlotComments(slotIndex);
+          }
+        } else if (slot.isLive) {
           this.loadYouTubeLiveChat(slotIndex);
         } else {
           this.loadYouTubeSlotComments(slotIndex);
@@ -7219,11 +8550,14 @@ class MultiViewManager {
         return;
       }
 
-      let mimeType = 'video/webm;codecs=vp9,opus';
+      let mimeType = 'video/mp4';
       if (!MediaRecorder.isTypeSupported(mimeType)) {
-        mimeType = 'video/webm';
+        mimeType = 'video/webm;codecs=vp9,opus';
         if (!MediaRecorder.isTypeSupported(mimeType)) {
-          mimeType = '';
+          mimeType = 'video/webm';
+          if (!MediaRecorder.isTypeSupported(mimeType)) {
+            mimeType = '';
+          }
         }
       }
 
@@ -7263,7 +8597,8 @@ class MultiViewManager {
         if (recordedBlob.size > 0) {
           if (window.app) window.app.showToast(`'${slot.channelName}' 화면 녹화본 저장 중...`, 'info');
           const cleanName = (slot.channelName || 'stream').replace(/[^a-zA-Z0-9가-힣_-]/g, '_');
-          const filename = `screen_${cleanName}_${Date.now()}.webm`;
+          const ext = (mimeType && mimeType.includes('mp4')) ? 'mp4' : 'webm';
+          const filename = `screen_${cleanName}_${Date.now()}.${ext}`;
 
           try {
             const res = await fetch(`/api/recordings/save-screen?filename=${encodeURIComponent(filename)}`, {
@@ -7272,16 +8607,25 @@ class MultiViewManager {
               body: recordedBlob
             });
             const data = await res.json();
-            if (data.success) {
+            if (data && data.success) {
+              const savedName = data.filename || filename;
               if (window.app) {
-                window.app.showToast(`'${data.filename}' 화면 녹화 완료! [녹화] 탭에서 확인하세요.`, 'success');
+                window.app.showToast(`'${savedName}' 화면 녹화 완료! [녹화] 탭에서 확인하세요.`, 'success');
               }
               if (window.recorderUI) {
-                window.recorderUI.loadRecordings();
+                window.recorderUI.loadRecordings().then(() => window.recorderUI.render());
+              }
+              if (window.editorUI && typeof window.editorUI.loadSources === 'function') {
+                window.editorUI.loadSources();
+              }
+            } else {
+              if (window.app) {
+                window.app.showToast((data && data.error) || '화면 녹화 파일 저장에 실패했습니다.', 'error');
               }
             }
           } catch (err) {
             console.error('Screen recording upload error:', err);
+            if (window.app) window.app.showToast('화면 녹화 파일 업로드 중 오류가 발생했습니다.', 'error');
           }
         }
       };
@@ -7400,12 +8744,14 @@ class MultiViewManager {
 
     let mvResizeTimer = null;
     const handleMvViewportChange = () => {
+      if (document.documentElement.classList.contains('is-android-pip')) return;
       this.syncPiPIframePosition();
       if (this._inShortformSuspend) {
         this.syncShortformPiP();
       }
       clearTimeout(mvResizeTimer);
       mvResizeTimer = setTimeout(() => {
+        if (document.documentElement.classList.contains('is-android-pip')) return;
         this.updateGridLayout();
         this.applySlotLayoutStyles();
         if (this._inShortformSuspend) {
@@ -7621,8 +8967,8 @@ class MultiViewManager {
 
   onLeaveMultiviewTab() {
     this.stopVuMeterLoop();
-    document.documentElement.classList.remove('mv-landscape-immersive', 'mv-landscape-controls-visible');
-    clearTimeout(this._landscapeControlsTimer);
+    document.documentElement.classList.remove('mv-landscape-immersive', 'mv-landscape-controls-visible', 'mv-menu-hidden');
+    this.mobileMenuHidden = false;
     this.closeMobileSheets();
     if (this._inShortformSuspend) {
       this.syncShortformPiP();
@@ -7838,12 +9184,43 @@ class MultiViewManager {
         window.recorderUI.loadJobs();
         window.recorderUI.loadRecordings();
       }
-      setTimeout(() => {
-        if (window.app) window.app.showToast(`'${name}' 녹화 완료! [녹화] 탭에서 확인하세요.`, 'success');
-      }, 1500);
+      if (!window.AndroidChzzk) {
+        setTimeout(() => {
+          if (window.app) window.app.showToast(`'${name}' 녹화 완료! [녹화] 탭에서 확인하세요.`, 'success');
+        }, 1500);
+      }
     } catch (e) {
       console.error(e);
     }
+  }
+
+  syncRecordingJobState(job) {
+    if (!job) return;
+    const jid = job.jobId || job.job_id || '';
+    const chId = job.channelId || job.channel_id || '';
+    const status = String(job.status || '');
+    this.slots.forEach((slot, idx) => {
+      if (!slot || !slot.active) return;
+      const match = (jid && slot.recordJobId === jid) || (chId && slot.channelId === chId && slot.type === 'live');
+      if (!match) return;
+      if (status === 'recording' || status === 'paused' || status === 'finalizing') {
+        slot.recordJobId = jid || slot.recordJobId;
+        slot.recordStatus = status;
+        this.updateSlotRecordUI(idx);
+      } else if (status === 'completed' || status === 'error' || status === 'deleted') {
+        const wasActive = Boolean(slot.recordJobId);
+        slot.recordJobId = null;
+        slot.recordStatus = null;
+        this.updateSlotRecordUI(idx);
+        if (wasActive && window.app) {
+          if (status === 'completed') {
+            window.app.showToast(`'${slot.channelName || '방송'}' 녹화 완료! [녹화] 탭에서 확인하세요.`, 'success');
+          } else if (status === 'error') {
+            window.app.showToast(job.errorMessage || '녹화 중 오류가 발생했습니다.', 'error');
+          }
+        }
+      }
+    });
   }
 
   updateSlotRecordUI(slotIndex) {
@@ -7957,49 +9334,298 @@ class MultiViewManager {
 
   getMobileSlotHeaderHTML(slot) {
     const i = slot.index;
-    const isMain = Boolean(slot.isMain);
     if (!slot.active) {
       return `
         <div class="slot-mob-hdr-left">
           <span class="slot-mob-ch-name is-empty">슬롯 ${i + 1} · 비어있음</span>
         </div>
         <div class="slot-mob-hdr-right" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">
-          <button type="button" class="slot-mob-btn slot-mob-main-btn ${isMain ? 'active' : ''}" onclick="window.multiview.promoteSlotToTopMain(${i})" title="상단 메인으로 승격">${isMain ? ICONS.starFilled : ICONS.starOutline}</button>
-          ${this.slotCount > 1 ? `<button type="button" class="slot-mob-btn" onclick="window.multiview.removeSpecificSlot(${i})" title="슬롯 제거">${ICONS.close}</button>` : ''}
+          <button type="button" class="slot-mob-btn" onclick="window.multiview.removeSpecificSlot(${i})" title="슬롯 제거" aria-label="슬롯 제거">${ICONS.close}</button>
         </div>
       `;
     }
 
     const isYT = slot.type === 'youtube';
     const effMuted = this.isSlotEffectivelyMuted(slot);
-    const pct = Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100);
-    const isSolo = Boolean(this._soloState && this._soloState.active && this._soloState.slotIndex === i);
     const chLabel = escapeHtml(slot.channelName || slot.title || `슬롯 ${i + 1}`);
-    const chzzkSvg = `<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><path d="M13 2L4.09 12.63a1 1 0 0 0 .77 1.64H11l-1 7.73 8.91-10.63a1 1 0 0 0-.77-1.64H13l1-7.73z"/></svg>`;
-    const ytSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="#ef4444"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>`;
-    const platformHtml = isYT
-      ? `<span class="slot-mob-plat is-youtube">${ytSvg}</span><span class="slot-mob-ch-name">${chLabel}</span>`
-      : `<span class="slot-mob-plat-chip is-chzzk">${chzzkSvg}<span>치지직 · ${chLabel}</span></span>`;
-    const viewersHtml = (slot.type === 'live' && slot.userCount != null)
-      ? `<span class="slot-mob-viewers" id="slot-mobile-viewers-${i}">${ICONS.user}<span>${Number(slot.userCount).toLocaleString()}명</span></span>`
-      : `<span class="slot-mob-viewers" id="slot-mobile-viewers-${i}" style="display:none;"></span>`;
-    const moreSvg = `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>`;
+    const genreLabel = (!isYT && slot.categoryValue && slot.categoryValue !== '기타') ? escapeHtml(slot.categoryValue) : '';
+    const liveTitleRaw = (slot.title || '').trim();
+    const showLiveTitle = liveTitleRaw && liveTitleRaw !== (slot.channelName || '').trim();
+    const liveTitleEsc = showLiveTitle ? escapeHtml(liveTitleRaw) : '';
+    const chzzkSvg = `<svg width="13" height="13" viewBox="0 0 24 24" fill="#00ffa3" style="flex-shrink:0;"><path d="M13 2L4.09 12.63a1 1 0 0 0 .77 1.64H11l-1 7.73 8.91-10.63a1 1 0 0 0-.77-1.64H13l1-7.73z"/></svg>`;
+    const ytSvg = `<svg width="15" height="15" viewBox="0 0 24 24" fill="#ef4444" style="flex-shrink:0;"><path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z"/></svg>`;
+    const moreSvg = `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2.1"/><circle cx="12" cy="12" r="2.1"/><circle cx="12" cy="19" r="2.1"/></svg>`;
+    const audioDot = effMuted ? '' : `<span class="slot-mob-audio-dot ${isYT ? 'is-youtube' : 'is-chzzk'}" title="소리 출력 중"></span>`;
+    const chatAria = isYT ? '댓글/정보/관련' : '채팅 토글';
 
     return `
-      <div class="slot-mob-hdr-left">
-        ${platformHtml}
-        ${viewersHtml}
+      <div class="slot-mob-hdr-left" onclick="window.multiview.wakeMobileSlotUI(${i}, { toggle: true })">
+        ${isYT ? ytSvg : chzzkSvg}
+        <div class="slot-mob-hdr-text">
+          <div class="slot-mob-hdr-row1">
+            <span class="slot-mob-ch-name" title="${chLabel}">${chLabel}</span>
+            ${genreLabel ? `<span class="slot-mob-genre-badge">${genreLabel}</span>` : ''}
+            ${audioDot}
+          </div>
+          ${liveTitleEsc ? `<div class="slot-mob-live-title" title="${liveTitleEsc}">${liveTitleEsc}</div>` : ''}
+        </div>
       </div>
       <div class="slot-mob-hdr-right" onclick="event.stopPropagation()" onmousedown="event.stopPropagation()">
-        <button type="button" class="slot-mob-btn slot-mob-main-btn ${isMain ? 'active' : ''}" onclick="window.multiview.promoteSlotToTopMain(${i})" title="상단 메인으로 승격">${isMain ? ICONS.starFilled : ICONS.starOutline}</button>
-        <button type="button" class="slot-mob-vol-btn ${effMuted ? 'is-muted' : 'is-unmuted'} ${isYT ? 'is-youtube' : 'is-chzzk'}" id="slot-mob-vol-${i}" onclick="window.multiview.openMobileAudioSheet(${i})" title="오디오 믹서 열기">
-          ${effMuted ? ICONS.volumeMute : `${ICONS.volumeUp}<span>${pct}%</span>`}
-        </button>
-        <button type="button" class="slot-mob-solo-btn ${isSolo ? 'is-solo-active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" id="slot-mob-solo-${i}" onclick="window.multiview.soloAudio(${i})" title="단독 듣기">S</button>
-        <button type="button" class="slot-mob-btn" onclick="window.multiview.openMobileSlotActionSheet(${i})" title="더보기">${moreSvg}</button>
-        <button type="button" class="slot-mob-btn" onclick="window.multiview.closeSlot(${i})" title="슬롯 닫기">${ICONS.close}</button>
+        ${!isYT ? `<button type="button" class="slot-mob-btn" onclick="window.multiview.captureSlotScreenshot(${i})" title="현재 화면 캡처" aria-label="화면 캡처">${ICONS.camera}</button>` : ''}
+        <button type="button" class="slot-mob-btn" onclick="window.multiview.openMobileSlotQuickMenu(${i})" title="슬롯 메뉴" aria-label="슬롯 메뉴">${moreSvg}</button>
+        <button type="button" class="slot-mob-btn is-close" onclick="window.multiview.closeSlot(${i})" title="닫기" aria-label="슬롯 닫기">${ICONS.close}</button>
       </div>
     `;
+  }
+
+  wakeMobileSlotUI(slotIndex, { toggle = false } = {}) {
+    if (!this.isMobileUI()) return;
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.active) return;
+    const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+    if (!slotEl) return;
+    const menuOpen = Boolean(slotEl.querySelector('.mv-slot-quick-menu'));
+    if (this._slotIdleTimers[slotIndex]) {
+      clearTimeout(this._slotIdleTimers[slotIndex]);
+      this._slotIdleTimers[slotIndex] = null;
+    }
+    if (toggle && !menuOpen && !slotEl.classList.contains('is-ui-idle')) {
+      slotEl.classList.add('is-ui-idle');
+      return;
+    }
+    slotEl.classList.remove('is-ui-idle');
+    this._slotIdleTimers[slotIndex] = setTimeout(() => {
+      this._slotIdleTimers[slotIndex] = null;
+      const elNow = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+      if (!elNow || !slot.active) return;
+      if (elNow.querySelector('.mv-slot-quick-menu')) return;
+      elNow.classList.add('is-ui-idle');
+    }, 3500);
+  }
+
+  toggleMobileChatSide(slotIndex = null) {
+    this.mobileChatOverlaySide = this.mobileChatOverlaySide === 'left' ? 'right' : 'left';
+    try { localStorage.setItem('thechzzk_mob_chat_side', this.mobileChatOverlaySide); } catch (_) {}
+    this.syncMobileSlotChatLayout(slotIndex);
+  }
+
+  showSwipeVolumeHud(slot, pct, muted) {
+    const slotEl = slot && (slot.slotEl || document.getElementById(`slot-${slot.index}`));
+    const hud = slotEl ? slotEl.querySelector('.mv-swipe-vol-hud') : null;
+    if (!hud) return;
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    const isMuted = Boolean(muted || clamped <= 0);
+    hud.innerHTML = `
+      <div class="mv-swipe-vol-track">
+        <div class="mv-swipe-vol-fill" style="height: ${isMuted ? 0 : clamped}%;"></div>
+      </div>
+      <span class="mv-swipe-vol-icon">${isMuted ? ICONS.volumeMute : ICONS.volumeUp}</span>
+      <span class="mv-swipe-vol-pct">${isMuted ? '0%' : `${clamped}%`}</span>
+    `;
+    hud.classList.add('visible');
+    const idx = slot.index;
+    if (this._swipeVolHudTimers[idx]) clearTimeout(this._swipeVolHudTimers[idx]);
+    this._swipeVolHudTimers[idx] = setTimeout(() => {
+      hud.classList.remove('visible');
+      this._swipeVolHudTimers[idx] = null;
+    }, 800);
+  }
+
+  bindSlotVolumeSwipeGesture(stripEl, slot) {
+    if (!stripEl || stripEl._volSwipeBound) return;
+    stripEl._volSwipeBound = true;
+    let startX = 0;
+    let startY = 0;
+    let startVol = 1;
+    let locked = false;
+    let lastVol = 1;
+
+    const applyVol = (nextVol, forceFlush = false) => {
+      const liveIdx = this.slots.indexOf(slot);
+      if (liveIdx === -1) return;
+      lastVol = nextVol;
+      this.showSwipeVolumeHud(slot, nextVol * 100, nextVol <= 0.001);
+      if (slot.type === 'youtube') {
+        slot.volume = nextVol;
+        slot.muted = nextVol <= 0.001;
+        if (forceFlush) {
+          if (this._ytVolThrottle[liveIdx]) {
+            clearTimeout(this._ytVolThrottle[liveIdx]);
+            this._ytVolThrottle[liveIdx] = null;
+          }
+          this.setVolume(liveIdx, nextVol);
+        } else if (!this._ytVolThrottle[liveIdx]) {
+          this._ytVolThrottle[liveIdx] = setTimeout(() => {
+            this._ytVolThrottle[liveIdx] = null;
+            this.setVolume(liveIdx, lastVol);
+          }, 80);
+        }
+      } else {
+        this.setVolume(liveIdx, nextVol);
+      }
+    };
+
+    stripEl.addEventListener('touchstart', (e) => {
+      if (!this.isMobileUI() || !slot.active || !e.touches || e.touches.length !== 1) return;
+      const activeCnt = this.slots.filter(s => s && s.active).length;
+      const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      if (activeCnt !== 1 && !isFs) return;
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      startVol = this.isSlotEffectivelyMuted(slot) ? 0 : (typeof slot.volume === 'number' ? slot.volume : 1);
+      locked = false;
+    }, { passive: true });
+
+    stripEl.addEventListener('touchmove', (e) => {
+      if (!this.isMobileUI() || !slot.active || !e.touches || e.touches.length !== 1) return;
+      if (this._activeSlotGesture === 'drag') return;
+      const activeCnt = this.slots.filter(s => s && s.active).length;
+      const isFs = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      if (activeCnt !== 1 && !isFs) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+      if (!locked) {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx) * 1.2) {
+          locked = true;
+          this._activeSlotGesture = 'volume';
+          if (this._slotLongPressCancels) {
+            this._slotLongPressCancels.forEach(fn => { try { fn(); } catch (_) {} });
+          }
+        } else {
+          return;
+        }
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const nextVol = Math.max(0, Math.min(1, startVol + (-dy / 180)));
+      applyVol(nextVol, false);
+    }, { passive: false });
+
+    const onEnd = () => {
+      if (locked) {
+        applyVol(lastVol, true);
+        locked = false;
+      }
+      if (this._activeSlotGesture === 'volume') {
+        this._activeSlotGesture = null;
+      }
+    };
+    stripEl.addEventListener('touchend', onEnd);
+    stripEl.addEventListener('touchcancel', onEnd);
+  }
+
+  getSlotMobileChatMode(slot) {
+    if (slot && slot.type === 'youtube') {
+      return this.mobileYtPanelMode || 'dock';
+    }
+    return this.mobileChatMode || 'overlay';
+  }
+
+  setMobileChatMode(mode, slotIndex = null) {
+    if (mode !== 'overlay' && mode !== 'dock') return;
+    const slot = (slotIndex !== null && slotIndex !== undefined) ? this.slots[slotIndex] : null;
+    if (slot && slot.type === 'youtube') {
+      this.mobileYtPanelMode = mode;
+      try { localStorage.setItem('thechzzk_mob_yt_panel_mode', mode); } catch (_) {}
+    } else {
+      this.mobileChatMode = mode;
+      try { localStorage.setItem('thechzzk_mob_chat_mode', mode); } catch (_) {}
+    }
+    this.syncMobileSlotChatLayout(slotIndex);
+    if (window.app) {
+      const label = (slot && slot.type === 'youtube') ? '패널 모드' : '채팅 모드';
+      window.app.showToast(`${label}: ${mode === 'overlay' ? '반투명 오버레이' : '분할 도킹'}`, 'info');
+    }
+  }
+
+  toggleMobileChatMode(slotIndex = null) {
+    const slot = (slotIndex !== null && slotIndex !== undefined) ? this.slots[slotIndex] : null;
+    const cur = this.getSlotMobileChatMode(slot);
+    const next = cur === 'overlay' ? 'dock' : 'overlay';
+    this.setMobileChatMode(next, slotIndex);
+  }
+
+  cycleMobileChatOpacity(slotIndex = null) {
+    const order = ['low', 'med', 'high'];
+    const curIdx = order.indexOf(this.mobileChatOpacity || 'med');
+    const next = order[(curIdx + 1) % order.length];
+    this.mobileChatOpacity = next;
+    try { localStorage.setItem('thechzzk_mob_chat_opacity', next); } catch (_) {}
+    this.syncMobileSlotChatLayout(slotIndex);
+  }
+
+  cycleSlotChatMode(slotIndex) {
+    const slot = this.slots[slotIndex];
+    if (!slot || !slot.active) return;
+    const curMode = this.getSlotMobileChatMode(slot);
+    if (!slot.chatOpen) {
+      const defaultMode = slot.type === 'youtube' ? 'dock' : 'overlay';
+      this.setMobileChatMode(defaultMode, slotIndex);
+      this.toggleSlotChat(slotIndex);
+    } else if (curMode === 'overlay') {
+      this.setMobileChatMode('dock', slotIndex);
+    } else {
+      this.toggleSlotChat(slotIndex);
+    }
+  }
+
+  syncMobileSlotChatLayout(onlySlotIndex = null) {
+    if (!this.isMobileUI()) return;
+    const opLabel = this.mobileChatOpacity === 'low' ? '약' : (this.mobileChatOpacity === 'high' ? '강' : '중');
+
+    const indices = onlySlotIndex !== null ? [onlySlotIndex] : this.slots.map((_, idx) => idx);
+    indices.forEach((i) => {
+      const slot = this.slots[i];
+      if (!slot) return;
+      const slotEl = slot.slotEl || document.getElementById(`slot-${i}`);
+      if (!slotEl) return;
+      const isOverlayMode = this.getSlotMobileChatMode(slot) === 'overlay';
+      const dockOverlayIcon = isOverlayMode
+        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>`
+        : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="11" y="10" width="8" height="9" rx="1" fill="currentColor" fill-opacity="0.25"/></svg>`;
+      const rect = slotEl.getBoundingClientRect();
+      const isRow = (rect.width >= 420) || this.isMobileWideMode();
+      slotEl.classList.toggle('chat-layout-row', isRow);
+      slotEl.classList.toggle('chat-mode-overlay', Boolean(slot.chatOpen && isOverlayMode));
+      slotEl.classList.toggle('chat-mode-dock', Boolean(slot.chatOpen && !isOverlayMode));
+
+      const col = slotEl.querySelector('.slot-chat-column');
+      const isLeft = this.mobileChatOverlaySide === 'left';
+      const sideIcon = isLeft
+        ? `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/><line x1="19" y1="5" x2="19" y2="19"/></svg>`
+        : `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/><line x1="5" y1="5" x2="5" y2="19"/></svg>`;
+      if (col) {
+        col.style.width = '';
+        col.classList.toggle('collapsed', !slot.chatOpen);
+        col.classList.toggle('is-mob-overlay', isOverlayMode);
+        col.classList.toggle('chat-overlay-left', isLeft);
+        col.classList.toggle('chat-overlay-right', !isLeft);
+        if (!isOverlayMode) {
+          col.classList.remove('chat-controls-active');
+        }
+        col.setAttribute('data-chat-opacity', this.mobileChatOpacity || 'med');
+      }
+      const sideBtn = slotEl.querySelector(`#slot-chat-side-btn-${i}`);
+      if (sideBtn) {
+        sideBtn.innerHTML = sideIcon;
+        sideBtn.title = isLeft ? '오버레이 우측으로 이동' : '오버레이 좌측으로 이동';
+        sideBtn.style.display = isOverlayMode ? '' : 'none';
+      }
+      const modeBtn = slotEl.querySelector(`#slot-chat-mode-btn-${i}`);
+      if (modeBtn) {
+        modeBtn.innerHTML = dockOverlayIcon;
+        modeBtn.title = isOverlayMode ? '분할 도킹으로 전환' : '오버레이로 전환';
+      }
+      const opBtn = slotEl.querySelector(`#slot-chat-opacity-btn-${i}`);
+      if (opBtn) {
+        opBtn.textContent = opLabel;
+        opBtn.style.display = isOverlayMode ? '' : 'none';
+      }
+      const chatToggleBtn = slotEl.querySelector(`#slot-chat-toggle-btn-${i}`);
+      if (chatToggleBtn) {
+        chatToggleBtn.classList.toggle('active', Boolean(slot.chatOpen));
+      }
+    });
   }
 
   promoteSlotToTopMain(slotIndex) {
@@ -8020,61 +9646,114 @@ class MultiViewManager {
   }
 
   syncMobileSplitDivider() {
-    if (!this.playersGrid) return;
-    const isPortrait = this.isMobilePortraitMode();
-    const shouldShow = isPortrait && this.slotCount === 2 && (this.mobilePreset === 'split_50' || this.mobilePreset === 'split_65');
-    let div = document.getElementById('mvMobileSplitDivider');
-    if (!shouldShow) {
-      if (div) div.remove();
+    if (!this.isMobileUI()) {
+      this.syncMobileSplitDividers([]);
       return;
     }
-    if (!div) {
-      div = document.createElement('div');
-      div.id = 'mvMobileSplitDivider';
-      div.className = 'mv-mobile-split-divider';
-      div.innerHTML = '<span class="mv-divider-pill"></span>';
-      this.playersGrid.appendChild(div);
-      this.bindMobileSplitDividerDrag(div);
-    }
+    const plan = this._getMobileLayoutPlan(this.slotCount);
+    this.syncMobileSplitDividers(plan.dividers);
+  }
+
+  syncMobileSplitDividers(specs = []) {
+    if (!this.playersGrid) return;
+    const list = Array.isArray(specs) ? specs : [];
+    const keepIds = new Set(list.map(s => s.id));
+    Array.from(this.playersGrid.querySelectorAll('.mv-mobile-split-divider')).forEach(el => {
+      if (!keepIds.has(el.id)) el.remove();
+    });
+
+    list.forEach(spec => {
+      let div = document.getElementById(spec.id);
+      if (!div) {
+        div = document.createElement('div');
+        div.id = spec.id;
+        div.innerHTML = '<span class="mv-divider-pill"></span>';
+        this.playersGrid.appendChild(div);
+        this.bindMobileSplitDividerDrag(div);
+      }
+      div.className = `mv-mobile-split-divider is-axis-${spec.axis}`;
+      div.dataset.axis = spec.axis;
+      div.dataset.target = spec.target;
+      div.style.gridColumn = spec.col;
+      div.style.gridRow = spec.row;
+    });
   }
 
   bindMobileSplitDividerDrag(div) {
     let dragging = false;
-    const getClientY = (ev) => (ev.touches && ev.touches[0]) ? ev.touches[0].clientY : ev.clientY;
+    let activePointerId = null;
+
     const onMove = (ev) => {
       if (!dragging || !this.playersGrid) return;
+      if (activePointerId !== null && ev.pointerId !== activePointerId) return;
       if (ev.cancelable) ev.preventDefault();
       const rect = this.playersGrid.getBoundingClientRect();
-      if (rect.height < 120) return;
-      const pct = ((getClientY(ev) - rect.top) / rect.height) * 100;
-      const clamped = Math.max(25, Math.min(75, Math.round(pct)));
-      this.mobileSplitRatio = clamped;
-      this.playersGrid.style.gridTemplateRows = `minmax(0, ${clamped}fr) 18px minmax(0, ${100 - clamped}fr)`;
+      const axis = div.dataset.axis || 'y';
+      const target = div.dataset.target || 'split2';
+
+      let pct = 50;
+      if (axis === 'x') {
+        if (rect.width < 120) return;
+        pct = ((ev.clientX - rect.left) / rect.width) * 100;
+      } else {
+        if (rect.height < 120) return;
+        pct = ((ev.clientY - rect.top) / rect.height) * 100;
+      }
+      if (target === 'mainRatio') {
+        this.mobileMainRatio = Math.max(30, Math.min(75, Math.round(pct)));
+      } else {
+        const clamped = Math.max(20, Math.min(80, Math.round(pct)));
+        if (target === 'split2') {
+          this.mobileSplitRatio = clamped;
+        } else if (target === 'col') {
+          this.mobileSplitColRatio = clamped;
+        } else if (target === 'row') {
+          this.mobileSplitRowRatio = clamped;
+        }
+      }
+
+      const plan = this._getMobileLayoutPlan(this.slotCount);
+      this.playersGrid.style.gridTemplateColumns = plan.cols;
+      this.playersGrid.style.gridTemplateRows = plan.rows;
     };
-    const onEnd = () => {
+
+    const onEnd = (ev) => {
       if (!dragging) return;
+      if (ev && activePointerId !== null && ev.pointerId !== undefined && ev.pointerId !== activePointerId) return;
       dragging = false;
+      try {
+        if (activePointerId !== null && typeof div.releasePointerCapture === 'function') {
+          div.releasePointerCapture(activePointerId);
+        }
+      } catch (_) {}
+      activePointerId = null;
       div.classList.remove('is-dragging');
-      document.removeEventListener('touchmove', onMove, { passive: false });
-      document.removeEventListener('touchend', onEnd);
-      document.removeEventListener('touchcancel', onEnd);
-      document.removeEventListener('mousemove', onMove);
-      document.removeEventListener('mouseup', onEnd);
+      document.documentElement.classList.remove('mv-resizing-active');
+      div.removeEventListener('pointermove', onMove);
+      div.removeEventListener('pointerup', onEnd);
+      div.removeEventListener('pointercancel', onEnd);
       this.saveMultiviewState();
     };
-    const start = (ev) => {
+
+    const onStart = (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
       if (ev.cancelable) ev.preventDefault();
       ev.stopPropagation();
       dragging = true;
+      activePointerId = ev.pointerId !== undefined ? ev.pointerId : null;
+      try {
+        if (activePointerId !== null && typeof div.setPointerCapture === 'function') {
+          div.setPointerCapture(activePointerId);
+        }
+      } catch (_) {}
       div.classList.add('is-dragging');
-      document.addEventListener('touchmove', onMove, { passive: false });
-      document.addEventListener('touchend', onEnd);
-      document.addEventListener('touchcancel', onEnd);
-      document.addEventListener('mousemove', onMove);
-      document.addEventListener('mouseup', onEnd);
+      document.documentElement.classList.add('mv-resizing-active');
+      div.addEventListener('pointermove', onMove);
+      div.addEventListener('pointerup', onEnd);
+      div.addEventListener('pointercancel', onEnd);
     };
-    div.addEventListener('touchstart', start, { passive: false });
-    div.addEventListener('mousedown', start);
+
+    div.addEventListener('pointerdown', onStart);
   }
 
   closeMobileSheets() {
@@ -8106,14 +9785,36 @@ class MultiViewManager {
   }
 
   applyMobilePreset(preset) {
-    if (!['split_50', 'split_65', 'main1_sub2', 'grid_2x2'].includes(preset)) return;
+    if (!['split_50', 'split_65', 'main1_sub2', 'grid_2x2', 'grid_3x2', 'grid_3x3', 'grid_auto', 'main_1', 'main_2', 'main_3'].includes(preset)) return;
     this.mobilePreset = preset;
-    if (preset === 'split_50') this.mobileSplitRatio = 50;
-    else if (preset === 'split_65') this.mobileSplitRatio = 65;
+    if (preset === 'split_50') {
+      this.mobileSplitRatio = 50;
+      this.mobileSplitColRatio = 50;
+      this.mobileSplitRowRatio = 50;
+    } else if (preset === 'split_65') {
+      this.mobileSplitRatio = 65;
+      this.mobileSplitColRatio = 65;
+      this.mobileSplitRowRatio = 65;
+    } else if (preset === 'main1_sub2' || preset === 'main_1' || preset === 'main_2' || preset === 'main_3') {
+      this.mobileSplitRatio = 60;
+      this.mobileSplitColRatio = 60;
+      this.mobileSplitRowRatio = 56;
+      this.mobileMainRatio = 56;
+    } else if (preset === 'grid_2x2' || preset === 'grid_auto') {
+      this.mobileSplitColRatio = 50;
+      this.mobileSplitRowRatio = 50;
+    }
     this.closeMobileSheets();
     this.syncMobileModeUI();
     this.updateGridLayout();
     this.saveMultiviewState();
+    if (this.slotCount <= 1 && window.app) {
+      window.app.showToast('2개 이상 방송이 열리면 분할 정렬이 적용됩니다.', 'info');
+    } else if (preset === 'main_2' && this.slotCount < 3 && window.app) {
+      window.app.showToast('3개 이상 방송이 열리면 메인 2 분할이 적용됩니다.', 'info');
+    } else if (preset === 'main_3' && this.slotCount < 4 && window.app) {
+      window.app.showToast('4개 이상 방송이 열리면 메인 3 분할이 적용됩니다.', 'info');
+    }
   }
 
   openMobileAudioSheet() {
@@ -8150,7 +9851,8 @@ class MultiViewManager {
                      oninput="this.style.setProperty('--pct', Math.round(this.value*100)+'%'); window.multiview.setVolume(${i}, this.value);"
                      onchange="window.multiview.setVolume(${i}, this.value);">
               <span class="mv-mob-slider-pct" id="mv-mob-mixer-pct-${i}">${pct}%</span>
-              <button type="button" class="mv-mob-solo-sq ${isSolo ? 'active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" ${disabledAttr} onclick="window.multiview.soloAudio(${i}); window.multiview.renderMobileAudioSheet(true);">S</button>
+              <button type="button" class="mv-mob-solo-sq ${isSolo ? 'active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" ${disabledAttr} onclick="window.multiview.soloAudio(${i}); window.multiview.renderMobileAudioSheet(true);" title="단독 듣기">S</button>
+              <button type="button" class="mv-mob-mute-sq ${effMuted ? 'active' : ''} ${isYT ? 'is-youtube' : 'is-chzzk'}" ${disabledAttr} onclick="window.multiview.toggleMute(${i}); window.multiview.renderMobileAudioSheet(true);" title="음소거">M</button>
             </div>
           `;
         }).join('');
@@ -8174,67 +9876,175 @@ class MultiViewManager {
     }
     if (cPctEl) cPctEl.textContent = `${Math.round(cVol * 100)}%`;
     if (yPctEl) yPctEl.textContent = `${Math.round(yVol * 100)}%`;
+
+    const cMuted = Boolean(window.app && window.app.masterChzzkMuted);
+    const yMuted = Boolean(window.app && window.app.masterYTMuted);
+    document.getElementById('mvMobileMasterChzzkMute')?.classList.toggle('active', cMuted);
+    document.getElementById('mvMobileMasterYtMute')?.classList.toggle('active', yMuted);
+    document.getElementById('mvMobileMasterChzzkSolo')?.classList.toggle('active', !cMuted && yMuted);
+    document.getElementById('mvMobileMasterYtSolo')?.classList.toggle('active', !yMuted && cMuted);
   }
 
-  openMobileSlotActionSheet(slotIndex) {
+  togglePlatformMute(platform) {
+    if (!window.app) return;
+    if (platform === 'youtube') {
+      window.app.masterYTMuted = !window.app.masterYTMuted;
+      if (typeof window.app.applyMasterVolumeToYT === 'function') window.app.applyMasterVolumeToYT();
+    } else {
+      window.app.masterChzzkMuted = !window.app.masterChzzkMuted;
+      window.app.masterMuted = window.app.masterChzzkMuted;
+      if (typeof window.app.applyMasterVolumeToChzzk === 'function') window.app.applyMasterVolumeToChzzk();
+    }
+    if (typeof window.app.updateMasterVolumeUI === 'function') window.app.updateMasterVolumeUI();
+    this.slots.forEach((_, idx) => this.updateSlotAudioUI(idx));
+    this.renderMobileAudioSheet(true);
+  }
+
+  soloPlatformAudio(platform) {
+    if (!window.app) return;
+    const isYt = platform === 'youtube';
+    const isAlreadySolo = isYt
+      ? (!window.app.masterYTMuted && window.app.masterChzzkMuted)
+      : (!window.app.masterChzzkMuted && window.app.masterYTMuted);
+
+    if (isAlreadySolo) {
+      window.app.masterChzzkMuted = false;
+      window.app.masterYTMuted = false;
+      this._platformSolo = null;
+    } else {
+      window.app.masterChzzkMuted = isYt;
+      window.app.masterYTMuted = !isYt;
+      this._platformSolo = platform;
+    }
+    window.app.masterMuted = window.app.masterChzzkMuted;
+    if (typeof window.app.applyMasterVolumeToChzzk === 'function') window.app.applyMasterVolumeToChzzk();
+    if (typeof window.app.applyMasterVolumeToYT === 'function') window.app.applyMasterVolumeToYT();
+    if (typeof window.app.updateMasterVolumeUI === 'function') window.app.updateMasterVolumeUI();
+    this.slots.forEach((_, idx) => this.updateSlotAudioUI(idx));
+    this.renderMobileAudioSheet(true);
+  }
+
+  isScreenRecordingSupported() {
+    const hasCapture = typeof HTMLVideoElement !== 'undefined' && Boolean(
+      HTMLVideoElement.prototype &&
+      (typeof HTMLVideoElement.prototype.captureStream === 'function' ||
+       typeof HTMLVideoElement.prototype.mozCaptureStream === 'function')
+    );
+    return hasCapture && typeof MediaRecorder !== 'undefined';
+  }
+
+  closeMobileSlotQuickMenu() {
+    document.querySelectorAll('.mv-slot-quick-menu, .mv-slot-quick-modal-backdrop').forEach(el => el.remove());
+    this._mobileActionSheetSlot = null;
+  }
+
+  openMobileSlotQuickMenu(slotIndex) {
     const slot = this.slots[slotIndex];
     if (!slot) return;
+    const prevSlot = this._mobileActionSheetSlot;
+    this.closeMobileSlotQuickMenu();
+    this.closeMobileSheets();
+    if (prevSlot === slotIndex) return;
+
     this._mobileActionSheetSlot = slotIndex;
-    const titleEl = document.getElementById('mvMobileActionSheetTitle');
-    const bodyEl = document.getElementById('mvMobileActionSheetBody');
-    if (titleEl) titleEl.textContent = slot.channelName || slot.title || `슬롯 ${slotIndex + 1}`;
-    if (!bodyEl) return;
+    const slotEl = slot.slotEl || document.getElementById(`slot-${slotIndex}`);
+    const rect = slotEl ? slotEl.getBoundingClientRect() : { width: 0, height: 0 };
+    const useFloatingModal = !slotEl || rect.width < 220 || rect.height < 180;
 
     const isYT = slot.type === 'youtube';
     const isLive = slot.type === 'live';
-    const qualHtml = (isLive || isYT) ? `
-      <div class="mv-mob-action-qual-row">
-        <span>화질 설정</span>
-        <select class="mv-mob-qual-select" onchange="window.multiview.${isYT ? 'changeYouTubeQuality' : 'changeQuality'}(${slotIndex}, this.value); window.multiview.closeMobileSheets();">
-          <option value="-1">자동</option>
-          <option value="1080">1080p</option>
-          <option value="720">720p</option>
-          <option value="480">480p</option>
-          <option value="360">360p</option>
-        </select>
-      </div>
-    ` : '';
+    const effMuted = this.isSlotEffectivelyMuted(slot);
+    const curVolPct = effMuted ? 0 : Math.round((typeof slot.volume === 'number' ? slot.volume : 1.0) * 100);
+    const screenRecSupported = this.isScreenRecordingSupported();
+    const safeTitle = escapeHtml(slot.channelName || slot.title || `슬롯 ${slotIndex + 1}`);
 
-    bodyEl.innerHTML = `
-      <div class="mv-mob-action-grid">
-        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.reconnectSlot(${slotIndex});">
-          ${ICONS.refresh}<span>새로고침</span>
+    let qualHtml = '';
+    if (isLive && slot.hls && Array.isArray(slot.hls.levels) && slot.hls.levels.length > 0) {
+      const curLvl = slot.hls.currentLevel;
+      const seenH = new Set();
+      const chips = [`<button type="button" class="mv-slot-qual-chip ${curLvl === -1 ? 'active' : ''}" onclick="event.stopPropagation(); window.multiview.changeQuality(${slotIndex}, '-1'); window.multiview.closeMobileSlotQuickMenu();">자동</button>`];
+      slot.hls.levels
+        .map((lv) => lv && lv.height ? Number(lv.height) : 0)
+        .filter((h) => h > 0)
+        .sort((a, b) => b - a)
+        .forEach((h) => {
+          if (seenH.has(h)) return;
+          seenH.add(h);
+          const isAct = curLvl !== -1 && slot.hls.levels[curLvl] && Number(slot.hls.levels[curLvl].height) === h;
+          chips.push(`<button type="button" class="mv-slot-qual-chip ${isAct ? 'active' : ''}" onclick="event.stopPropagation(); window.multiview.changeQuality(${slotIndex}, '${h}'); window.multiview.closeMobileSlotQuickMenu();">${h}p</button>`);
+        });
+      qualHtml = `<div class="mv-slot-quick-qual-row"><span>화질</span><div class="mv-slot-quick-qual-chips">${chips.join('')}</div></div>`;
+    } else if (isLive) {
+      const presets = ['-1', '1080', '720', '480', '360'];
+      const chips = presets.map(v => `<button type="button" class="mv-slot-qual-chip" onclick="event.stopPropagation(); window.multiview.changeQuality(${slotIndex}, '${v}'); window.multiview.closeMobileSlotQuickMenu();">${v === '-1' ? '자동' : v + 'p'}</button>`).join('');
+      qualHtml = `<div class="mv-slot-quick-qual-row"><span>화질</span><div class="mv-slot-quick-qual-chips">${chips}</div></div>`;
+    } else {
+      qualHtml = `<div class="mv-slot-quick-qual-row"><span>화질</span><span class="mv-slot-abr-badge">자동 화질 (ABR)</span></div>`;
+    }
+
+    const origRecTile = isLive
+      ? `<button type="button" class="mv-slot-quick-tile ${slot.recordJobId ? 'is-danger-active' : ''}" onclick="window.multiview.closeMobileSlotQuickMenu(); window.multiview.${slot.recordJobId ? 'stopRecordingSlot' : 'startRecordingSlot'}(${slotIndex});">
+          ${ICONS.recordDot}<span>${slot.recordJobId ? '원본녹화 중지' : '원본 녹화'}</span>
+        </button>`
+      : `<button type="button" class="mv-slot-quick-tile is-disabled" disabled aria-disabled="true" title="실시간 생방송에서만 지원됩니다.">
+          ${ICONS.recordDot}<span>원본 녹화</span>
+        </button>`;
+
+    const screenRecTile = (!isYT && screenRecSupported)
+      ? `<button type="button" class="mv-slot-quick-tile ${slot.isScreenRecording ? 'is-active' : ''}" onclick="event.stopPropagation(); window.multiview.closeMobileSlotQuickMenu(); window.multiview.${slot.isScreenRecording ? 'stopScreenRecording' : 'startScreenRecording'}(${slotIndex});">
+          ${ICONS.screenRecord}<span>${slot.isScreenRecording ? '화면녹화 중지' : '화면 녹화'}</span>
+        </button>`
+      : `<button type="button" class="mv-slot-quick-tile is-disabled" disabled aria-disabled="true" title="현재 슬롯 또는 브라우저에서 지원하지 않습니다.">
+          ${ICONS.screenRecord}<span>${isYT ? '화면녹화 불가' : '화면녹화 미지원'}</span>
+        </button>`;
+
+    const menuEl = document.createElement('div');
+    menuEl.className = `mv-slot-quick-menu ${useFloatingModal ? 'is-floating-modal' : ''}`;
+    menuEl.setAttribute('data-slot-index', String(slotIndex));
+    menuEl.innerHTML = `
+      <div class="mv-slot-quick-header" onclick="event.stopPropagation()">
+        <span class="mv-slot-quick-title" title="${safeTitle}">${safeTitle}</span>
+        <button type="button" class="mv-slot-quick-close" onclick="event.stopPropagation(); window.multiview.closeMobileSlotQuickMenu();" aria-label="메뉴 닫기">${ICONS.close}</button>
+      </div>
+      <div class="mv-slot-quick-grid mv-slot-quick-grid-2x2" onclick="event.stopPropagation()">
+        <button type="button" class="mv-slot-quick-tile" onclick="window.multiview.closeMobileSlotQuickMenu(); window.multiview.openSlotChannel(${slotIndex});">
+          ${ICONS.channelNav}<span>채널 탐색</span>
         </button>
-        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.toggleSlotChat(${slotIndex});">
-          ${ICONS.chat}<span>채팅 켜기/끄기</span>
-        </button>
-        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${isYT ? 'toggleYouTubeSlot' : 'togglePlaySlot'}(${slotIndex});">
-          ${ICONS.pause}<span>재생/일시정지</span>
-        </button>
-        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${isYT ? 'rewindYouTubeSlot' : 'rewindSlot'}(${slotIndex}, 10);">
-          ${ICONS.rewind10}<span>10초 뒤로</span>
-        </button>
-        ${!isYT ? `
-          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.captureSlotScreenshot(${slotIndex});">
-            ${ICONS.camera}<span>화면 캡처</span>
-          </button>
-          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${slot.recordJobId ? 'stopRecordingSlot' : 'startRecordingSlot'}(${slotIndex});">
-            ${ICONS.recordDot}<span>${slot.recordJobId ? '원본 녹화 중지' : '원본 녹화'}</span>
-          </button>
-          <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.${slot.isScreenRecording ? 'stopScreenRecording' : 'startScreenRecording'}(${slotIndex});">
-            ${ICONS.screenRecord}<span>${slot.isScreenRecording ? '화면 녹화 중지' : '화면 녹화'}</span>
-          </button>
-        ` : ''}
-        <button type="button" class="mv-mob-action-item" onclick="window.multiview.closeMobileSheets(); window.multiview.toggleFullscreen(${slotIndex});">
-          ${ICONS.fullscreen}<span>전체화면</span>
-        </button>
-        <button type="button" class="mv-mob-action-item is-danger" onclick="window.multiview.closeMobileSheets(); window.multiview.closeSlot(${slotIndex});">
-          ${ICONS.close}<span>슬롯 제거</span>
+        ${origRecTile}
+        ${screenRecTile}
+        <button type="button" class="mv-slot-quick-tile" onclick="window.multiview.closeMobileSlotQuickMenu(); window.multiview.reconnectSlot(${slotIndex});">
+          ${ICONS.refresh}<span>재접속</span>
         </button>
       </div>
-      ${qualHtml}
+      <div class="mv-slot-quick-vol-row" onclick="event.stopPropagation()">
+        <button type="button" class="mv-slot-quick-mute-btn ${effMuted ? 'is-muted' : ''}" id="mv-quick-mute-btn-${slotIndex}" onclick="window.multiview.toggleMute(${slotIndex}); const sl=document.getElementById('mv-quick-vol-slider-${slotIndex}'); const pctEl=document.getElementById('mv-quick-vol-pct-${slotIndex}'); const s=window.multiview.slots[${slotIndex}]; const em=window.multiview.isSlotEffectivelyMuted(s); this.innerHTML=em?ICONS.volumeMute:ICONS.volumeUp; this.classList.toggle('is-muted', em); const np=em?0:Math.round((s.volume??1)*100); if(sl) sl.value=np; if(pctEl) pctEl.textContent=np+'%';" aria-label="음소거 토글">
+          ${effMuted ? ICONS.volumeMute : ICONS.volumeUp}
+        </button>
+        <input type="range" min="0" max="100" step="2" value="${curVolPct}" class="mv-mob-slider ${isYT ? 'is-youtube' : 'is-chzzk'}" id="mv-quick-vol-slider-${slotIndex}" oninput="window.multiview.setVolume(${slotIndex}, this.value/100); const pctEl=document.getElementById('mv-quick-vol-pct-${slotIndex}'); if(pctEl) pctEl.textContent=this.value+'%'; const mb=document.getElementById('mv-quick-mute-btn-${slotIndex}'); if(mb){ const em=Number(this.value)<=0; mb.innerHTML=em?ICONS.volumeMute:ICONS.volumeUp; mb.classList.toggle('is-muted', em); }" onchange="window.multiview.setVolume(${slotIndex}, this.value/100);">
+        <span class="mv-mob-slider-pct" id="mv-quick-vol-pct-${slotIndex}">${curVolPct}%</span>
+      </div>
+      <div onclick="event.stopPropagation()">${qualHtml}</div>
     `;
-    this._openMobileSheetById('mvMobileSlotActionSheet');
+
+    menuEl.addEventListener('click', () => {
+      if (!useFloatingModal) this.closeMobileSlotQuickMenu();
+    });
+
+    if (useFloatingModal) {
+      const backdrop = document.createElement('div');
+      backdrop.className = 'mv-slot-quick-modal-backdrop';
+      backdrop.addEventListener('click', (ev) => {
+        if (ev.target === backdrop) this.closeMobileSlotQuickMenu();
+      });
+      backdrop.appendChild(menuEl);
+      document.body.appendChild(backdrop);
+    } else {
+      slotEl.appendChild(menuEl);
+    }
+  }
+
+  openMobileSlotActionSheet(slotIndex) {
+    this.openMobileSlotQuickMenu(slotIndex);
   }
 
   setMobileTouchLock(locked) {
@@ -8330,20 +10140,449 @@ class MultiViewManager {
       unlockBtn.addEventListener('mouseleave', cancelHold);
     }
 
-    // Tap in landscape immersive mode reveals controls temporarily
-    if (this.playersGrid) {
-      this.playersGrid.addEventListener('click', (e) => {
-        if (document.documentElement.classList.contains('mv-landscape-immersive') && !e.target.closest('button, input, select')) {
-          this.revealLandscapeControlsTemporarily();
+    // Batch 4.5: Top-center edge handlebar swipe-down gesture to reveal menu
+    const revealBtn = document.getElementById('mvMenuRevealBtn');
+    if (revealBtn && !revealBtn._swipeBound) {
+      revealBtn._swipeBound = true;
+      let rStartY = 0;
+      revealBtn.addEventListener('touchstart', (e) => {
+        if (e.touches && e.touches.length === 1) rStartY = e.touches[0].clientY;
+      }, { passive: true });
+      revealBtn.addEventListener('touchmove', (e) => {
+        if (!e.touches || e.touches.length !== 1) return;
+        const dy = e.touches[0].clientY - rStartY;
+        if (dy >= 18) {
+          this.setMobileMenuHidden(false);
+        }
+      }, { passive: true });
+    }
+
+    // Batch 4.5: Refresh audio border & swipe gesture strip on fullscreen transitions
+    if (!this._fsVisualSyncBound) {
+      this._fsVisualSyncBound = true;
+      const syncAll = () => {
+        for (let k = 0; k < this.slots.length; k++) this.syncSlotVisualStates(k);
+      };
+      document.addEventListener('fullscreenchange', syncAll);
+      document.addEventListener('webkitfullscreenchange', syncAll);
+    }
+
+    // Batch 2.5: Disabled automatic landscape tap-to-hide/reveal to prevent accidental menu flicker
+
+    // Batch 3: Subscribe to Android PiP & MediaSession hardware key events
+    if (window.AndroidChzzk && typeof window.addAndroidEventListener === 'function' && !this._androidPipSubscribed) {
+      this._androidPipSubscribed = true;
+      window.addAndroidEventListener((evt) => {
+        if (!evt || !evt.type) return;
+        if (evt.type === 'PIP_CHANGED') {
+          const active = Boolean(evt.payload && evt.payload.active);
+          this.applyAndroidPipTarget(active);
+        } else if (evt.type === 'MEDIA_KEY') {
+          const action = evt.payload && evt.payload.action ? String(evt.payload.action) : '';
+          const isSlotPlaying = (s) => {
+            if (!s || !s.active) return false;
+            if (s.type === 'youtube') return Boolean(s.isPlaying !== false && !s.ytEnded);
+            if (s.videoEl) return Boolean(!s.videoEl.paused && !s.videoEl.ended);
+            return false;
+          };
+          const pauseSlotMedia = (s) => {
+            if (!s) return;
+            if (s.type === 'youtube' && s.iframeEl && s.iframeEl.contentWindow) {
+              try {
+                s.iframeEl.contentWindow.postMessage({ action: 'pause', slotIndex: s.index }, '*');
+                s.isPlaying = false;
+              } catch (_) {}
+            } else if (s.videoEl) {
+              try { s.videoEl.pause(); } catch (_) {}
+            }
+          };
+          const playSlotMedia = (s) => {
+            if (!s) return;
+            if (s.type === 'youtube' && s.iframeEl && s.iframeEl.contentWindow) {
+              try {
+                s.iframeEl.contentWindow.postMessage({ action: 'play', slotIndex: s.index }, '*');
+                s.isPlaying = true;
+              } catch (_) {}
+            } else if (s.videoEl) {
+              s.videoEl.play().catch(() => {
+                s.videoEl.muted = true;
+                s.muted = true;
+                s.videoEl.play().catch(() => {});
+              });
+            }
+          };
+
+          if (this.getAndroidPipMode() === 'multi') {
+            if (!this._pipMediaPausedIndices) this._pipMediaPausedIndices = new Set();
+            const actives = this.slots.filter(s => s && s.active && (s.videoEl || s.iframeEl));
+            if (actives.length === 0) return;
+            const doPauseAll = () => {
+              this._pipMediaPausedIndices.clear();
+              actives.forEach((s) => {
+                if (isSlotPlaying(s)) {
+                  this._pipMediaPausedIndices.add(s.index);
+                  pauseSlotMedia(s);
+                }
+              });
+            };
+            const doPlayAll = () => {
+              const indices = this._pipMediaPausedIndices.size > 0
+                ? Array.from(this._pipMediaPausedIndices)
+                : actives.map(s => s.index);
+              this._pipMediaPausedIndices.clear();
+              indices.forEach((idx) => {
+                const s = this.slots[idx];
+                if (s && s.active) playSlotMedia(s);
+              });
+            };
+            if (action === 'pause' || action === 'stop') {
+              doPauseAll();
+            } else if (action === 'play') {
+              doPlayAll();
+            } else {
+              if (actives.some(isSlotPlaying)) doPauseAll();
+              else doPlayAll();
+            }
+            this.syncAndroidPlaybackState(true);
+            return;
+          }
+
+          const savedIdx = this._lastPipSlotIndex;
+          const savedSlot = (typeof savedIdx === 'number' && this.slots[savedIdx] && this.slots[savedIdx].active)
+            ? this.slots[savedIdx]
+            : null;
+          const primary = savedSlot || this.getPrimaryActiveSlot();
+          if (!primary) return;
+
+          if (action === 'play') {
+            playSlotMedia(primary);
+          } else if (action === 'pause' || action === 'stop') {
+            pauseSlotMedia(primary);
+          } else {
+            if (isSlotPlaying(primary)) pauseSlotMedia(primary);
+            else playSlotMedia(primary);
+          }
+          this.syncAndroidPlaybackState(true);
         }
       });
     }
   }
 
+  getAndroidPipMode() {
+    try {
+      return localStorage.getItem('thechzzk_android_pip_mode') === 'single' ? 'single' : 'multi';
+    } catch (_) {
+      return 'multi';
+    }
+  }
+
+  setAndroidPipMode(mode) {
+    const normalized = mode === 'single' ? 'single' : 'multi';
+    try {
+      localStorage.setItem('thechzzk_android_pip_mode', normalized);
+    } catch (_) {}
+    this.syncAndroidPlaybackState(true);
+  }
+
+  getPrimaryActiveSlot() {
+    if (typeof this._lastPipSlotIndex === 'number') {
+      const pipSlot = this.slots[this._lastPipSlotIndex];
+      if (pipSlot && pipSlot.active && (pipSlot.videoEl || pipSlot.iframeEl)) {
+        return pipSlot;
+      }
+    }
+    const actives = this.slots.filter(s => s && s.active && (s.videoEl || s.iframeEl));
+    if (actives.length === 0) return null;
+
+    const isPlaying = (s) => (s.type === 'youtube'
+      ? (s.isPlaying !== false && !s.ytEnded)
+      : Boolean(s.videoEl && !s.videoEl.paused && !s.videoEl.ended));
+
+    // 1. Solo playing slot
+    if (this._soloState && this._soloState.active && typeof this._soloState.slotIndex === 'number') {
+      const soloSlot = this.slots[this._soloState.slotIndex];
+      if (soloSlot && soloSlot.active && (soloSlot.videoEl || soloSlot.iframeEl) && isPlaying(soloSlot)) {
+        return soloSlot;
+      }
+    }
+
+    // 2. Unmuted playing slot (prefer last interacted if multiple)
+    const unmutedPlaying = actives.filter(s => isPlaying(s) && !this.isSlotEffectivelyMuted(s));
+    if (unmutedPlaying.length > 0) {
+      const preferred = unmutedPlaying.find(s => s.index === this._lastInteractedSlotIndex);
+      return preferred || unmutedPlaying[0];
+    }
+
+    // 3. Last interacted active slot
+    if (typeof this._lastInteractedSlotIndex === 'number') {
+      const lastSlot = this.slots[this._lastInteractedSlotIndex];
+      if (lastSlot && lastSlot.active && (lastSlot.videoEl || lastSlot.iframeEl)) {
+        return lastSlot;
+      }
+    }
+
+    // 4. First playing active slot -> first active slot
+    const playingSlot = actives.find(isPlaying);
+    return playingSlot || actives[0];
+  }
+
+  syncAndroidPlaybackState(force = false) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.setPlaybackState !== 'function') return;
+    const html = document.documentElement;
+    if (!html.classList.contains('is-android-pip') && this.playersGrid) {
+      const r = this.playersGrid.getBoundingClientRect();
+      if (r.width > 50 && r.height > 50) {
+        this._lastNormalGridAspect = Math.max(0.75, Math.min(2.0, r.width / r.height));
+      }
+    }
+
+    const mode = this.getAndroidPipMode();
+    const actives = this.slots.filter(s => s && s.active && (s.videoEl || s.iframeEl));
+    const isSlotPlaying = (s) => (s.type === 'youtube'
+      ? (s.isPlaying !== false && !s.ytEnded)
+      : Boolean(s.videoEl && !s.videoEl.paused && !s.videoEl.ended));
+    const primary = this.getPrimaryActiveSlot();
+    let isPlaying = false;
+    let title = '더치지직';
+    let aspectRatio = 16 / 9;
+
+    if (mode === 'multi' && actives.length >= 2) {
+      isPlaying = actives.some(isSlotPlaying);
+      aspectRatio = Math.max(0.75, Math.min(2.0, Number(this._lastNormalGridAspect) || (16 / 9)));
+      title = primary
+        ? `${primary.channelName || primary.title || '더치지직'} 외 ${actives.length - 1}개`
+        : '더치지직';
+    } else if (primary) {
+      isPlaying = isSlotPlaying(primary);
+      if (primary.type !== 'youtube' && primary.videoEl && primary.videoEl.videoWidth > 0 && primary.videoEl.videoHeight > 0) {
+        aspectRatio = primary.videoEl.videoWidth / primary.videoEl.videoHeight;
+      }
+      title = String(primary.channelName || primary.title || '더치지직');
+    }
+    const clamped = Math.max(0.42, Math.min(2.39, Number(aspectRatio) || (16 / 9)));
+    const key = `${mode}|${isPlaying}|${title}|${clamped.toFixed(2)}`;
+    if (!force && this._lastAndroidPbKey === key) return;
+    this._lastAndroidPbKey = key;
+    try {
+      window.AndroidChzzk.setPlaybackState(isPlaying, title, clamped);
+    } catch (_) {}
+  }
+
+  applyAndroidPipTarget(active) {
+    const html = document.documentElement;
+    if (!this._pipPausedSlotIndices) this._pipPausedSlotIndices = new Set();
+    if (!this._pipMediaPausedIndices) this._pipMediaPausedIndices = new Set();
+    if (this._pipRectLogTimer) {
+      clearTimeout(this._pipRectLogTimer);
+      this._pipRectLogTimer = null;
+    }
+
+    document.querySelectorAll('.player-slot.pip-primary-slot, .player-slot.is-pip-target').forEach(el => {
+      el.classList.remove('pip-primary-slot', 'is-pip-target');
+    });
+
+    if (!active) {
+      html.classList.remove('is-android-pip', 'pip-mode-multi', 'pip-mode-single', 'has-pip-target');
+      this._lastPipSlotIndex = null;
+      this._pipMediaPausedIndices.clear();
+      this.updateGridLayout();
+      this.applySlotLayoutStyles();
+      this.syncMobileSlotChatLayout();
+
+      // Resume non-target slots that were paused for single-slot PiP hardware decoder safety
+      const toResume = Array.from(this._pipPausedSlotIndices);
+      this._pipPausedSlotIndices.clear();
+      toResume.forEach((idx) => {
+        const s = this.slots[idx];
+        if (!s || !s.active) return;
+        if (s.type === 'youtube' && s.iframeEl && s.iframeEl.contentWindow) {
+          try {
+            s.iframeEl.contentWindow.postMessage({ action: 'play', slotIndex: s.index }, '*');
+            s.isPlaying = true;
+          } catch (_) {}
+        } else if (s.videoEl && s.videoEl.paused) {
+          s.videoEl.play().catch(() => {});
+        }
+      });
+
+      this.syncAndroidPlaybackState(true);
+      return;
+    }
+
+    this.closeMobileSlotQuickMenu();
+    if (typeof this.closeMobileSheets === 'function') this.closeMobileSheets();
+
+    const mode = this.getAndroidPipMode();
+    html.classList.add('is-android-pip');
+    html.classList.toggle('pip-mode-multi', mode === 'multi');
+    html.classList.toggle('pip-mode-single', mode === 'single');
+
+    const describeEl = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const cs = window.getComputedStyle(el);
+      return `${Math.round(r.width)}x${Math.round(r.height)}(${cs.display}/${cs.visibility})`;
+    };
+
+    if (mode === 'multi') {
+      html.classList.remove('has-pip-target');
+      this._lastPipSlotIndex = null;
+      this._pipPausedSlotIndices.clear();
+      const actives = this.slots.filter(s => s && s.active);
+      console.info('[PiP] enter ' + JSON.stringify({
+        mode: 'multi',
+        totalSlots: this.slotCount,
+        activeCount: actives.length,
+        gridCols: this.playersGrid ? this.playersGrid.style.gridTemplateColumns : '',
+        gridRows: this.playersGrid ? this.playersGrid.style.gridTemplateRows : ''
+      }));
+
+      const logMultiRects = (phase) => {
+        if (!html.classList.contains('is-android-pip')) return;
+        const firstSlotEl = this.playersGrid ? this.playersGrid.querySelector('.player-slot') : null;
+        const firstMedia = firstSlotEl ? (firstSlotEl.querySelector('video') || firstSlotEl.querySelector('iframe')) : null;
+        console.info('[PiP] rect ' + JSON.stringify({
+          phase,
+          mode: 'multi',
+          html: describeEl(html),
+          body: describeEl(document.body),
+          main: describeEl(document.querySelector('main')),
+          mvTab: describeEl(document.getElementById('multiview-tab')),
+          mvCont: describeEl(document.querySelector('#multiview-tab .multiview-container')),
+          mvWs: describeEl(document.querySelector('#multiview-tab .multiview-workspace')),
+          grid: describeEl(this.playersGrid),
+          firstSlot: describeEl(firstSlotEl),
+          firstMedia: describeEl(firstMedia)
+        }));
+      };
+      requestAnimationFrame(() => logMultiRects('raf'));
+      this._pipRectLogTimer = setTimeout(() => {
+        this._pipRectLogTimer = null;
+        logMultiRects('180ms');
+      }, 180);
+
+      this.syncAndroidPlaybackState(true);
+      return;
+    }
+
+    let targetSlot = null;
+    if (typeof this._lastPipSlotIndex === 'number') {
+      const s = this.slots[this._lastPipSlotIndex];
+      if (s && s.active && (s.videoEl || s.iframeEl)) targetSlot = s;
+    }
+    if (!targetSlot) targetSlot = this.getPrimaryActiveSlot();
+    if (!targetSlot) targetSlot = this.slots.find(s => s && s.active) || null;
+
+    let targetEl = targetSlot ? (targetSlot.slotEl || document.getElementById(`slot-${targetSlot.index}`)) : null;
+    if (!targetEl && this.playersGrid) {
+      targetEl = this.playersGrid.querySelector('.player-slot');
+    }
+
+    const tv = (targetSlot && targetSlot.videoEl) ? targetSlot.videoEl : (targetEl ? targetEl.querySelector('video') : null);
+    const wasTargetPlaying = tv
+      ? (!tv.paused && !tv.ended)
+      : (targetSlot && targetSlot.type === 'youtube' ? (targetSlot.isPlaying !== false && !targetSlot.ytEnded) : false);
+
+    // Clear inline grid/size styles so CSS 100vw x 100vh block flow rules apply cleanly
+    if (this.playersGrid) {
+      this.playersGrid.style.gridTemplateColumns = '';
+      this.playersGrid.style.gridTemplateRows = '';
+      this.playersGrid.style.display = '';
+      this.playersGrid.style.width = '';
+      this.playersGrid.style.height = '';
+    }
+    if (targetEl) {
+      targetEl.style.gridColumn = '';
+      targetEl.style.gridRow = '';
+      targetEl.style.width = '';
+      targetEl.style.height = '';
+      targetEl.style.position = '';
+      targetEl.style.left = '';
+      targetEl.style.top = '';
+    }
+
+    // Pause non-target active decoders only (never pause target slot)
+    this._pipPausedSlotIndices.clear();
+    const targetIdx = targetSlot ? targetSlot.index : -1;
+    this.slots.forEach((s) => {
+      if (!s || !s.active || s.index === targetIdx) return;
+      if (s.type === 'youtube' && s.iframeEl && s.iframeEl.contentWindow) {
+        if (s.isPlaying !== false && !s.ytEnded) {
+          this._pipPausedSlotIndices.add(s.index);
+          try {
+            s.iframeEl.contentWindow.postMessage({ action: 'pause', slotIndex: s.index }, '*');
+            s.isPlaying = false;
+          } catch (_) {}
+        }
+      } else if (s.videoEl && !s.videoEl.paused) {
+        this._pipPausedSlotIndices.add(s.index);
+        try { s.videoEl.pause(); } catch (_) {}
+      }
+    });
+
+    if (targetEl) {
+      this._lastPipSlotIndex = targetSlot ? targetSlot.index : null;
+      targetEl.classList.add('pip-primary-slot', 'is-pip-target');
+      html.classList.add('has-pip-target');
+    } else {
+      html.classList.remove('has-pip-target');
+    }
+
+    if (wasTargetPlaying && tv && tv.paused) {
+      try { tv.play().catch(() => {}); } catch (_) {}
+    }
+
+    const rect = targetEl ? targetEl.getBoundingClientRect() : { width: 0, height: 0 };
+    const paused = tv
+      ? Boolean(tv.paused)
+      : (targetSlot && targetSlot.type === 'youtube' ? targetSlot.isPlaying === false : null);
+    const readyState = tv ? tv.readyState : null;
+    console.info('[PiP] enter ' + JSON.stringify({
+      mode: 'single',
+      targetIdx: targetSlot ? targetSlot.index : null,
+      totalSlots: this.slotCount,
+      domFound: Boolean(targetEl),
+      w: Math.round(rect.width),
+      h: Math.round(rect.height),
+      paused,
+      readyState
+    }));
+
+    const logPipRects = (phase) => {
+      if (!html.classList.contains('is-android-pip')) return;
+      const mediaEl = targetEl ? (targetEl.querySelector('video') || targetEl.querySelector('iframe')) : null;
+      console.info('[PiP] rect ' + JSON.stringify({
+        phase,
+        mode: 'single',
+        html: describeEl(html),
+        body: describeEl(document.body),
+        main: describeEl(document.querySelector('main')),
+        mvTab: describeEl(document.getElementById('multiview-tab')),
+        mvCont: describeEl(document.querySelector('#multiview-tab .multiview-container')),
+        mvWs: describeEl(document.querySelector('#multiview-tab .multiview-workspace')),
+        grid: describeEl(this.playersGrid),
+        slot: describeEl(targetEl),
+        bodyRow: describeEl(targetEl ? targetEl.querySelector('.slot-body-row') : null),
+        videoArea: describeEl(targetEl ? targetEl.querySelector('.slot-video-area') : null),
+        videoCont: describeEl(targetEl ? targetEl.querySelector('.video-container') : null),
+        media: describeEl(mediaEl)
+      }));
+    };
+    requestAnimationFrame(() => logPipRects('raf'));
+    this._pipRectLogTimer = setTimeout(() => {
+      this._pipRectLogTimer = null;
+      logPipRects('180ms');
+    }, 180);
+
+    this.syncAndroidPlaybackState(true);
+  }
+
   updateBadge() {
     const activeCount = this.slots.filter(s => s.active).length;
     if (this.multiviewBadge) {
-      this.multiviewBadge.textContent = `${activeCount}/${this.slotCount}`;
+      this.multiviewBadge.textContent = this.isMobileUI()
+        ? `${activeCount}/${this.getMaxSlots()}`
+        : `${activeCount}/${this.slotCount}`;
     }
     if (window.app && typeof window.app.syncHomeMultiviewButtons === 'function') {
       window.app.syncHomeMultiviewButtons();

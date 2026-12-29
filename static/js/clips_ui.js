@@ -976,7 +976,10 @@ class ClipsUI {
       }
     }
     const idx = this.currentClips.findIndex(c => c.clipUID === clipUID);
-    const chName = this.currentChannelInfo ? this.currentChannelInfo.channelName : '';
+    const clipObj = idx >= 0 ? this.currentClips[idx] : null;
+    const chName = (clipObj && (clipObj.channelName || clipObj.streamerName || (clipObj.ownerChannel && clipObj.ownerChannel.channelName)))
+      || (this.currentChannelInfo ? this.currentChannelInfo.channelName : '')
+      || '';
     window.multiview.loadClipIntoSlot(targetIdx, clipUID, clipTitle, this.currentClips, idx, chName);
     if (window.app) {
       window.app.switchTab('multiview');

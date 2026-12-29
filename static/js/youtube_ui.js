@@ -410,9 +410,14 @@ class YouTubeUI {
         this.shortsPlayer.showStatus('쇼츠를 불러오는 중...', false);
         await this.loadYoutubeShortsFeed(false);
       },
-      onMultiviewInsert: (v) => {
+      onMultiviewInsert: (v, allItems, idx) => {
         this.pauseShortsFeed();
-        this.playInMultiview(v.videoId, v.title, v.channelName, v.channelId || '', v.thumbnail || '', v.duration || '', true, Boolean(v.isLive));
+        const extraOpts = {
+          isShort: true,
+          shortsQueue: Array.isArray(allItems) ? allItems.slice() : [],
+          shortsQueueIndex: typeof idx === 'number' ? idx : -1
+        };
+        this.playInMultiview(v.videoId, v.title, v.channelName, v.channelId || '', v.thumbnail || '', v.duration || '', true, Boolean(v.isLive), extraOpts);
       },
       onToggleBookmark: async (v) => {
         await this.toggleVideoBookmark(v.videoId, v.title, v.channelName, v.channelId || '', v.thumbnail || '', v.duration || '');
@@ -435,11 +440,28 @@ class YouTubeUI {
           commentUrl: `https://www.youtube.com/shorts/${encodeURIComponent(v.videoId)}`
         };
       },
-      onOpenChannel: (v) => {
-        if (v && (v.channelId || v.channelName)) {
+      onOpenChannel: async (v) => {
+        if (!v) return;
+        let chId = v.channelId || '';
+        let chName = (v.channelName && v.channelName !== 'YouTube') ? v.channelName : '';
+        let chAvatar = v.channelImageUrl || v.channelThumbnail || '';
+        if (!chId && v.videoId) {
+          try {
+            const res = await fetch(`/api/youtube/video-meta/${encodeURIComponent(v.videoId)}`);
+            const meta = await res.json();
+            if (meta && meta.success) {
+              if (meta.channelId) { chId = meta.channelId; v.channelId = chId; }
+              if (meta.channelName) { chName = meta.channelName; v.channelName = chName; }
+              if (meta.channelAvatar) { chAvatar = meta.channelAvatar; v.channelImageUrl = chAvatar; }
+            }
+          } catch (_) {}
+        }
+        if (chId || chName) {
           this.pauseShortsFeed();
           this.switchSubTab('recommendations', false);
-          this.openChannelView(v.channelId || '', v.channelName || '', v.channelImageUrl || v.channelThumbnail || '', '');
+          this.openChannelView(chId, chName, chAvatar, '');
+        } else if (window.app) {
+          window.app.showToast('채널 정보를 불러올 수 없습니다.', 'warning');
         }
       },
       getMoreActions: (v, mediaMeta, player) => {
@@ -2066,13 +2088,15 @@ class YouTubeUI {
     this.playInMultiview(videoId, title, channelName, channelId, thumbnail, duration, false);
   }
 
-  playInMultiview(videoId, title, channelName, channelId = '', thumbnail = '', duration = '', switchTab = true, isLive = false) {
+  playInMultiview(videoId, title, channelName, channelId = '', thumbnail = '', duration = '', switchTab = true, isLive = false, extraOptions = null) {
     if (!window.multiview) return;
 
     // Record watch history automatically!
     this.recordHistory(videoId, title, channelName, channelId, thumbnail, duration);
 
-    const extraOpts = isLive ? { isLive: true } : null;
+    const extraOpts = extraOptions
+      ? { ...extraOptions, isLive: isLive || Boolean(extraOptions.isLive) }
+      : (isLive ? { isLive: true } : null);
 
     // If a target slot was selected via promptAddStream
     if (window.multiview.targetSlotIndex !== null) {

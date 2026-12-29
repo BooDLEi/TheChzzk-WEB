@@ -1,7 +1,7 @@
 {
   "name": "더치지직 (The Chzzk) - 실시간 멀티뷰어",
   "short_name": "더치지직",
-  "start_url": "../index.html",
+  "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#0C0F16",
   "theme_color": "#0C0F16",

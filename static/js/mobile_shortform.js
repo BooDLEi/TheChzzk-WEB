@@ -75,7 +75,10 @@
       this.activeMediaMeta = null; // playback details / quality tracks
       this.playSeq = 0;
       this.shortSlidePool = new Map();
+      this._ytPool = [null, null]; // Batch 4.6: persistent 2-IFrame Ping-Pong pool (A/B)
+      this._ytActiveIdx = 0;
       this._ytChAvatarCache = {};
+      this._ytVideoMetaCache = {};
       this._preloadTimer = null;
       this._posterTimer = null;
       this._navAnimating = false;
@@ -735,6 +738,15 @@
         clearTimeout(this._preloadTimer);
         this._preloadTimer = null;
       }
+      if (this._ytPool) {
+        this._ytPool.forEach((slot) => {
+          if (!slot) return;
+          try { if (slot.iframe) slot.iframe.src = 'about:blank'; } catch (_) {}
+          try { if (slot.wrapper) slot.wrapper.remove(); } catch (_) {}
+        });
+        this._ytPool = [null, null];
+        this._ytActiveIdx = 0;
+      }
       if (this.shortSlidePool) {
         this.shortSlidePool.forEach((slot) => {
           try { if (slot.iframe) slot.iframe.src = 'about:blank'; } catch (_) {}
@@ -761,12 +773,14 @@
             this.activeIframeEl.contentWindow.postMessage({ action: 'pause', slotIndex: this.slotMsgTag }, '*');
           } catch (_) {}
         }
-        this.shortSlidePool.forEach((slot) => {
-          if (slot.wrapper) {
-            slot.wrapper.classList.remove('active');
-            slot.wrapper.classList.add('preloading');
-          }
-        });
+        if (this._ytPool) {
+          this._ytPool.forEach((slot) => {
+            if (slot && slot.wrapper) {
+              slot.wrapper.classList.remove('active');
+              slot.wrapper.classList.add('preloading');
+            }
+          });
+        }
         this.activeIframeEl = null;
       } else {
         if (this.activeIframeEl) {
@@ -839,22 +853,69 @@
       if (this.videoSubmetaEl) this.videoSubmetaEl.textContent = subParts.join(' • ');
       this.syncBookmarkIcon();
 
-      if (this.mode === 'youtube_shorts' && (!authorAvatar || authorAvatar.includes('favicon.png')) && item.channelId) {
-        const curSeq = this.playSeq;
-        const cid = item.channelId;
-        fetch(`/api/youtube/channel/${encodeURIComponent(cid)}?metaOnly=1`)
-          .then(r => r.json())
-          .then(d => {
-            if (d && d.avatar && !d.avatar.includes('favicon.png')) {
-              this._ytChAvatarCache[cid] = d.avatar;
-              item.channelImageUrl = d.avatar;
-              item.channelThumbnail = d.avatar;
-              if (curSeq === this.playSeq && this.authorAvatar) {
-                this.authorAvatar.src = d.avatar;
+      if (this.mode === 'youtube_shorts') {
+        const vid = item.videoId || item.id;
+        const needsMeta = Boolean(
+          vid && (
+            !item.channelId
+            || !item.channelName
+            || item.channelName === 'YouTube'
+            || authorAvatar.includes('favicon.png')
+          )
+        );
+        if (needsMeta) {
+          const curSeq = this.playSeq;
+          const cached = this._ytVideoMetaCache && this._ytVideoMetaCache[vid];
+          const applyMeta = (meta) => {
+            if (!meta) return;
+            if (meta.channelName && (!item.channelName || item.channelName === 'YouTube')) {
+              item.channelName = meta.channelName;
+            }
+            if (meta.channelId && !item.channelId) {
+              item.channelId = meta.channelId;
+            }
+            if (meta.channelAvatar && (!item.channelImageUrl || item.channelImageUrl.includes('favicon.png'))) {
+              item.channelImageUrl = meta.channelAvatar;
+              item.channelThumbnail = meta.channelAvatar;
+              if (meta.channelId) this._ytChAvatarCache[meta.channelId] = meta.channelAvatar;
+            }
+            if (curSeq === this.playSeq) {
+              if (this.authorNameEl && item.channelName) this.authorNameEl.textContent = item.channelName;
+              if (this.authorAvatar && item.channelImageUrl && !item.channelImageUrl.includes('favicon.png')) {
+                this.authorAvatar.src = item.channelImageUrl;
               }
             }
-          })
-          .catch(() => {});
+          };
+          if (cached) {
+            applyMeta(cached);
+          } else {
+            fetch(`/api/youtube/video-meta/${encodeURIComponent(vid)}`)
+              .then(r => r.json())
+              .then(d => {
+                if (d && d.success) {
+                  this._ytVideoMetaCache[vid] = d;
+                  applyMeta(d);
+                }
+              })
+              .catch(() => {});
+          }
+        } else if ((!authorAvatar || authorAvatar.includes('favicon.png')) && item.channelId) {
+          const curSeq = this.playSeq;
+          const cid = item.channelId;
+          fetch(`/api/youtube/channel/${encodeURIComponent(cid)}?metaOnly=1`)
+            .then(r => r.json())
+            .then(d => {
+              if (d && d.avatar && !d.avatar.includes('favicon.png')) {
+                this._ytChAvatarCache[cid] = d.avatar;
+                item.channelImageUrl = d.avatar;
+                item.channelThumbnail = d.avatar;
+                if (curSeq === this.playSeq && this.authorAvatar) {
+                  this.authorAvatar.src = d.avatar;
+                }
+              }
+            })
+            .catch(() => {});
+        }
       }
     }
 
@@ -950,9 +1011,14 @@
       }
     }
 
-    _createShortSlideSlot(vid, isPreload = false) {
+    _ensurePoolSlot(poolIdx, vid, isPreload = false) {
+      let slot = this._ytPool[poolIdx];
+      if (slot && slot.wrapper && slot.iframe) {
+        return slot;
+      }
       const wrapper = document.createElement('div');
       wrapper.className = isPreload ? 'sf-yt-slide preloading' : 'sf-yt-slide active';
+      wrapper.dataset.poolSlot = String(poolIdx);
       wrapper.dataset.videoId = vid;
 
       const iframe = document.createElement('iframe');
@@ -975,25 +1041,44 @@
       if (this.mediaLayer) {
         this.mediaLayer.appendChild(wrapper);
       }
-      const slot = { vid, wrapper, iframe, ready: false, preloaded: false };
-      this.shortSlidePool.set(vid, slot);
+      slot = { poolIdx, vid, wrapper, iframe, ready: false, preloaded: false };
+      this._ytPool[poolIdx] = slot;
       return slot;
     }
 
-    _pruneShortSlidePool(centerIndex) {
-      const keepIds = new Set();
-      for (let off = -1; off <= 2; off++) {
-        const it = this.items[centerIndex + off];
-        const vId = it && (it.videoId || it.id);
-        if (vId) keepIds.add(vId);
+    _pruneShortSlidePool(_centerIndex) {
+      // Batch 4.6: 2-IFrame Ping-Pong pool never destroys/recreates iframes on swipe.
+    }
+
+    warmNextShortIfNeeded(centerIndex) {
+      if (this.mode !== 'youtube_shorts' || this.currentIndex !== centerIndex) return;
+      if (this._preloadTimer) {
+        clearTimeout(this._preloadTimer);
+        this._preloadTimer = null;
       }
-      this.shortSlidePool.forEach((slot, vidKey) => {
-        if (!keepIds.has(vidKey)) {
-          try { if (slot.iframe) slot.iframe.src = 'about:blank'; } catch (_) {}
-          try { if (slot.wrapper) slot.wrapper.remove(); } catch (_) {}
-          this.shortSlidePool.delete(vidKey);
+      const nextItem = this.items[centerIndex + 1];
+      const nextVid = nextItem && (nextItem.videoId || nextItem.id);
+      if (!nextVid) return;
+      const standbyIdx = 1 - this._ytActiveIdx;
+      const existing = this._ytPool[standbyIdx];
+      if (!existing) {
+        this._ensurePoolSlot(standbyIdx, nextVid, true);
+      } else if (existing.vid !== nextVid) {
+        existing.vid = nextVid;
+        existing.ready = false;
+        existing.wrapper.dataset.videoId = nextVid;
+        existing.wrapper.classList.remove('active');
+        existing.wrapper.classList.add('preloading');
+        if (existing.iframe && existing.iframe.contentWindow) {
+          try {
+            existing.iframe.contentWindow.postMessage({
+              action: 'cueVideo',
+              videoId: nextVid,
+              slotIndex: this.slotMsgTag
+            }, '*');
+          } catch (_) {}
         }
-      });
+      }
     }
 
     preloadNeighborShorts(centerIndex) {
@@ -1002,21 +1087,22 @@
         clearTimeout(this._preloadTimer);
         this._preloadTimer = null;
       }
-      this._pruneShortSlidePool(centerIndex);
 
-      const enqueueIdx = (idx) => {
+      // Zero-cost thumbnail preload for prev/next slides
+      [centerIndex - 1, centerIndex + 1].forEach((idx) => {
         const it = this.items[idx];
-        const nVid = it && (it.videoId || it.id);
-        if (!nVid || this.shortSlidePool.has(nVid)) return;
-        this._createShortSlideSlot(nVid, true);
-      };
-
-      enqueueIdx(centerIndex + 1);
-      this._preloadTimer = setTimeout(() => {
-        if (this.currentIndex === centerIndex) {
-          enqueueIdx(centerIndex + 2);
+        if (!it) return;
+        const thumbUrl = this.getThumbUrlForItem(it);
+        if (thumbUrl) {
+          const img = new Image();
+          img.src = thumbUrl;
         }
-      }, 280);
+      });
+
+      // Defer cueing the single standby Ping-Pong IFrame so current active playback starts immediately
+      this._preloadTimer = setTimeout(() => {
+        this.warmNextShortIfNeeded(centerIndex);
+      }, 600);
     }
 
     mountYoutubeShort(item, seq) {
@@ -1029,42 +1115,67 @@
         currentQuality: 'auto'
       };
 
-      // 재생 프레임이 시작되기 전까지 섬네일 마스크로 로딩·유튜브 초기 UI 완전 은닉
       const posterUrl = this.getThumbUrlForItem(item);
       this.showPosterMask(posterUrl, 3400);
 
-      let slot = this.shortSlidePool.get(vid);
-      const isWarmPreload = Boolean(slot && slot.wrapper && slot.iframe);
+      const audio = this._getTargetAudio();
+      const targetVol = audio.muted ? 0 : Math.round(audio.volume * 100);
 
-      this.shortSlidePool.forEach((s, key) => {
-        if (key !== vid && s.wrapper) {
-          s.wrapper.classList.remove('active');
-          s.wrapper.classList.add('preloading');
-          if (s.iframe && s.iframe.contentWindow) {
-            try { s.iframe.contentWindow.postMessage({ action: 'pause', slotIndex: this.slotMsgTag }, '*'); } catch (_) {}
-          }
-        }
-      });
+      // 1. Check if either persistent pool slot already has this videoId cued/loaded
+      let targetIdx = this._ytPool.findIndex(s => s && s.vid === vid);
+      let reusedSameVideo = false;
+      let freshlyCreated = false;
 
-      if (!slot) {
-        slot = this._createShortSlideSlot(vid, false);
+      if (targetIdx !== -1) {
+        reusedSameVideo = true;
       } else {
-        slot.wrapper.classList.remove('preloading');
-        slot.wrapper.classList.add('active');
+        targetIdx = this._ytActiveIdx;
+        if (!this._ytPool[targetIdx]) {
+          this._ensurePoolSlot(targetIdx, vid, false);
+          freshlyCreated = true;
+        }
       }
 
-      this.activeIframeEl = slot.iframe;
+      this._ytActiveIdx = targetIdx;
+      const otherIdx = 1 - targetIdx;
+      const otherSlot = this._ytPool[otherIdx];
+      if (otherSlot) {
+        otherSlot.wrapper.classList.remove('active');
+        otherSlot.wrapper.classList.add('preloading');
+        if (otherSlot.iframe && otherSlot.iframe.contentWindow) {
+          try {
+            otherSlot.iframe.contentWindow.postMessage({ action: 'pause', slotIndex: this.slotMsgTag }, '*');
+          } catch (_) {}
+        }
+      }
 
-      if (isWarmPreload && slot.iframe && slot.iframe.contentWindow) {
-        const audio = this._getTargetAudio();
+      const activeSlot = this._ytPool[targetIdx];
+      activeSlot.vid = vid;
+      activeSlot.wrapper.dataset.videoId = vid;
+      activeSlot.wrapper.classList.remove('preloading');
+      activeSlot.wrapper.classList.add('active');
+      this.activeIframeEl = activeSlot.iframe;
+
+      if (!freshlyCreated && activeSlot.iframe && activeSlot.iframe.contentWindow) {
         try {
-          slot.iframe.contentWindow.postMessage({
-            action: this.paused ? 'pause' : 'activatePreloaded',
-            loop: true,
-            muted: audio.muted,
-            volume: audio.muted ? 0 : Math.round(audio.volume * 100),
-            slotIndex: this.slotMsgTag
-          }, '*');
+          if (reusedSameVideo) {
+            activeSlot.iframe.contentWindow.postMessage({
+              action: this.paused ? 'pause' : 'activatePreloaded',
+              loop: true,
+              muted: audio.muted,
+              volume: targetVol,
+              slotIndex: this.slotMsgTag
+            }, '*');
+          } else {
+            activeSlot.iframe.contentWindow.postMessage({
+              action: 'loadVideo',
+              videoId: vid,
+              startSeconds: 0,
+              muted: audio.muted,
+              volume: targetVol,
+              slotIndex: this.slotMsgTag
+            }, '*');
+          }
         } catch (_) {}
       }
 
@@ -1081,15 +1192,14 @@
       const d = e.data;
       if (!d || typeof d !== 'object' || !String(d.type || '').startsWith('yt_')) return;
 
-      if (d.type === 'yt_preloaded' && d.videoId && this.shortSlidePool.has(d.videoId)) {
-        const s = this.shortSlidePool.get(d.videoId);
-        if (s) { s.ready = true; s.preloaded = true; }
+      if (d.type === 'yt_preloaded' || d.type === 'yt_cued') {
+        const hit = this._ytPool.find(s => s && s.iframe && s.iframe.contentWindow === e.source);
+        if (hit) { hit.ready = true; hit.preloaded = true; }
         return;
       }
 
       if (!this.activeIframeEl) return;
-      const fromActive = (e.source === this.activeIframeEl.contentWindow)
-        || (d.videoId && this.activeMediaMeta && d.videoId === this.activeMediaMeta.videoId);
+      const fromActive = (e.source === this.activeIframeEl.contentWindow);
       if (!fromActive) return;
 
       if (d.type === 'yt_ready') {
@@ -1105,6 +1215,7 @@
         }
       } else if (d.type === 'yt_playing_started') {
         this.fadeOutPosterMask(110);
+        this.warmNextShortIfNeeded(this.currentIndex);
       } else if (d.type === 'yt_statechange' && d.state === 'playing' && (d.currentTime || 0) > 0.05) {
         this.fadeOutPosterMask(90);
       } else if (d.type === 'yt_tap_required') {

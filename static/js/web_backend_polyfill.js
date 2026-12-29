@@ -23,11 +23,48 @@
     document.documentElement.classList.add('is-touch-mobile');
   }
 
-  // 기존 구형 서비스 워커 캐시가 구버전 JS를 서빙하지 않도록 정적 웹 호스팅에서 정리
-  if (window.__IS_STATIC_WEB__ && !hasAndroidBridge && window.location.protocol.startsWith('http') && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.getRegistrations().then((regs) => {
-      regs.forEach((r) => r.unregister());
-    }).catch(() => {});
+  // 단일 소스 버전 메타데이터 (package_web.py가 mobile_release.json에서 자동 주입)
+  const MOBILE_RELEASE_META = (window.__MOBILE_RELEASE__ && typeof window.__MOBILE_RELEASE__ === 'object')
+    ? window.__MOBILE_RELEASE__
+    : { webVersion: '1.8.2', apkVersionName: '1.7.0', apkVersionCode: 157 };
+
+  // Android 단일 이벤트 버스 (window.__onAndroidEvent)
+  const androidEventListeners = new Set();
+  window.addAndroidEventListener = function(fn) {
+    if (typeof fn !== 'function') return () => {};
+    androidEventListeners.add(fn);
+    return () => androidEventListeners.delete(fn);
+  };
+  window.__onAndroidEvent = function(evt) {
+    if (!evt || typeof evt !== 'object') return;
+    androidEventListeners.forEach((fn) => {
+      try { fn(evt); } catch (_) {}
+    });
+    try {
+      window.dispatchEvent(new CustomEvent('thechzzk:android-event', { detail: evt }));
+    } catch (_) {}
+  };
+
+  // 기존 구형 서비스 워커 캐시 1회성 클린업 (PC 무영향)
+  if (window.__IS_STATIC_WEB__ && !hasAndroidBridge && window.location.protocol.startsWith('http')) {
+    try {
+      if (!localStorage.getItem('thechzzk_legacy_sw_cleaned_v1')) {
+        let didClean = false;
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then((regs) => {
+            regs.forEach((r) => r.unregister());
+          }).catch(() => {});
+          didClean = true;
+        }
+        if (window.caches && caches.keys) {
+          caches.keys().then((keys) => {
+            keys.forEach((k) => caches.delete(k));
+          }).catch(() => {});
+          didClean = true;
+        }
+        if (didClean) localStorage.setItem('thechzzk_legacy_sw_cleaned_v1', '1');
+      }
+    } catch (_) {}
   }
 
   const LS_PREFIX = 'thechzzk_web_';
@@ -156,6 +193,139 @@
     });
   }
 
+  // Android 1MB 청크 파일 쓰기 헬퍼 (대용량 화면 녹화/백업 OOM 방지)
+  async function writeBlobViaAndroidChunks(dir, filename, blob) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.beginFileWrite !== 'function') {
+      return { success: false, error: '안드로이드 청크 파일 쓰기 브릿지를 지원하지 않습니다.' };
+    }
+    const safeDir = (dir === 'recordings' || dir === 'captures' || dir === 'clips' || dir === 'backups') ? dir : '';
+    if (!safeDir) {
+      return { success: false, error: '허용되지 않은 저장 디렉터리입니다.' };
+    }
+    const cleanName = sanitizeText(filename || `file_${Date.now()}.bin`)
+      .replace(/[\\/*?:"<>|]/g, '_')
+      .replace(/\.\.+/g, '_');
+
+    let token = '';
+    try {
+      const beginRes = JSON.parse(window.AndroidChzzk.beginFileWrite(safeDir, cleanName) || '{}');
+      if (!beginRes.success || !beginRes.token) {
+        return { success: false, error: beginRes.error || '파일 쓰기 세션을 시작하지 못했습니다.' };
+      }
+      token = beginRes.token;
+      const CHUNK_SIZE = 1024 * 1024; // 1MB
+      for (let offset = 0; offset < blob.size; offset += CHUNK_SIZE) {
+        const chunk = blob.slice(offset, Math.min(offset + CHUNK_SIZE, blob.size));
+        const b64 = await blobToBase64(chunk);
+        const ok = window.AndroidChzzk.appendFileChunk(token, b64);
+        if (!ok) {
+          throw new Error('파일 청크 기록에 실패했습니다.');
+        }
+      }
+      const finRes = JSON.parse(window.AndroidChzzk.finishFileWrite(token, false) || '{}');
+      token = '';
+      if (!finRes.success) {
+        return { success: false, error: finRes.error || '파일 최종 저장에 실패했습니다.' };
+      }
+      return finRes;
+    } catch (e) {
+      if (token && typeof window.AndroidChzzk.finishFileWrite === 'function') {
+        try { window.AndroidChzzk.finishFileWrite(token, true); } catch (_) {}
+      }
+      return { success: false, error: e && e.message ? e.message : '파일 저장 중 오류가 발생했습니다.' };
+    }
+  }
+
+  function clearAndroidMediaAsync(target = 'media', timeoutMs = 15000) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.clearNativeMediaAsync !== 'function') {
+      return Promise.resolve({ success: false, deletedCount: 0, unsupported: true });
+    }
+    return new Promise((resolve) => {
+      const reqId = 'clr_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      let settled = false;
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(payload || { success: false, deletedCount: 0 });
+      };
+      const unsubscribe = window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'FILE_OP_DONE' && evt.reqId === reqId) {
+          finish(evt.payload);
+        }
+      });
+      const timer = setTimeout(() => {
+        finish({ success: false, deletedCount: 0, error: '미디어 초기화 시간 초과' });
+      }, timeoutMs);
+      try {
+        window.AndroidChzzk.clearNativeMediaAsync(reqId, target);
+      } catch (e) {
+        finish({ success: false, deletedCount: 0, error: e && e.message ? e.message : '미디어 초기화 호출 오류' });
+      }
+    });
+  }
+
+  function listAndroidMediaAsync(dir, timeoutMs = 10000) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.listMediaAsync !== 'function') {
+      return Promise.resolve({ success: false, unsupported: true });
+    }
+    return new Promise((resolve) => {
+      const reqId = 'lst_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      let settled = false;
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(payload || { success: false });
+      };
+      const unsubscribe = window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'FILE_OP_DONE' && evt.reqId === reqId) {
+          finish(evt.payload);
+        }
+      });
+      const timer = setTimeout(() => {
+        finish({ success: false, error: '파일 목록 조회 시간 초과' });
+      }, timeoutMs);
+      try {
+        window.AndroidChzzk.listMediaAsync(reqId, dir);
+      } catch (e) {
+        finish({ success: false, error: e && e.message ? e.message : '파일 목록 조회 오류' });
+      }
+    });
+  }
+
+  function cutAndroidMp4Async(inputPathOrUrl, segments, outputFilename, timeoutMs = 180000) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.cutMp4Async !== 'function') {
+      return Promise.resolve({ success: false, error: '네이티브 컷편집 브릿지를 지원하지 않습니다.' });
+    }
+    return new Promise((resolve) => {
+      const reqId = 'cut_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      let settled = false;
+      const finish = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(payload || { success: false, error: '컷편집 응답 없음' });
+      };
+      const unsubscribe = window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'FILE_OP_DONE' && evt.reqId === reqId) {
+          finish(evt.payload);
+        }
+      });
+      const timer = setTimeout(() => {
+        finish({ success: false, error: '컷편집 처리 시간 초과' });
+      }, timeoutMs);
+      try {
+        window.AndroidChzzk.cutMp4Async(reqId, String(inputPathOrUrl || ''), JSON.stringify(segments || []), String(outputFilename || 'cut_clip.mp4'));
+      } catch (e) {
+        finish({ success: false, error: e && e.message ? e.message : '컷편집 호출 오류' });
+      }
+    });
+  }
+
   // 캐시 및 상태 저장소 (인플라이트 중복 차단 + SWR + 라이브 상세/채팅 캐시)
   const initCachedLives = lsGet('cached_lives', { ts: 0, lives: [] });
   let cachedLivesList = Array.isArray(initCachedLives.lives) ? initCachedLives.lives : [];
@@ -216,6 +386,73 @@
     return p > 0 ? `${p}p` : '고화질';
   }
 
+  const WEB_RELAY_URL = String(MOBILE_RELEASE_META.webRelayUrl || '').trim().replace(/\/+$/, '');
+  const ytSourceLog = [];
+  window.__ytSourceLog = ytSourceLog;
+
+  function recordYtSource(endpoint, source, detail = '') {
+    const tag = source === 'innertube' ? '[YT:InnerTube]' : '[YT:Fallback]';
+    const entry = { ts: Date.now(), endpoint, source, detail: String(detail || '') };
+    ytSourceLog.push(entry);
+    if (ytSourceLog.length > 50) ytSourceLog.shift();
+    try {
+      console.log(`${tag} ${endpoint}${detail ? ' ' + detail : ''}`);
+    } catch (_) {}
+  }
+
+  function androidFetchEx(url, options = {}) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.nativeFetchExAsync !== 'function') {
+      return Promise.resolve({ success: false, allowed: false, status: 0, body: '', error: 'unsupported' });
+    }
+    const timeoutMs = Math.max(2000, Math.min(30000, Number(options.timeoutMs) || 10000));
+    return new Promise((resolve) => {
+      const reqId = 'netx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+      let settled = false;
+      const done = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve(payload || { success: false, allowed: false, status: 0, body: '' });
+      };
+      const unsubscribe = window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'NETWORK_RESPONSE' && evt.reqId === reqId) {
+          done(evt.payload);
+        }
+      });
+      const timer = setTimeout(() => {
+        done({ success: false, allowed: true, status: 0, body: '', error: 'timeout' });
+      }, timeoutMs + 1000);
+      try {
+        window.AndroidChzzk.nativeFetchExAsync(reqId, JSON.stringify({
+          url: String(url || ''),
+          method: String(options.method || 'GET').toUpperCase(),
+          headers: (options.headers && typeof options.headers === 'object') ? options.headers : {},
+          body: options.body !== undefined ? options.body : null,
+          timeoutMs
+        }));
+      } catch (e) {
+        done({ success: false, allowed: false, status: 0, body: '', error: e && e.message ? e.message : 'call error' });
+      }
+    });
+  }
+
+  function canUseInnerTube() {
+    return Boolean(window.AndroidChzzk && window.YtInnerTube && typeof window.YtInnerTube.isAvailable === 'function' && window.YtInnerTube.isAvailable());
+  }
+
+  async function tryWebRelayText(targetUrl, timeoutMs = 4000) {
+    if (!WEB_RELAY_URL || window.AndroidChzzk) return null;
+    try {
+      const relayReq = `${WEB_RELAY_URL}?url=${encodeURIComponent(targetUrl)}`;
+      const res = await fetchWithTimeout(relayReq, { method: 'GET', credentials: 'omit', referrerPolicy: 'no-referrer' }, timeoutMs);
+      if (!res || !res.ok) return null;
+      return await res.text();
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function proxyFetchJsonOrJsonp(targetUrl) {
     if (window.AndroidChzzk) {
       try {
@@ -226,6 +463,15 @@
           if (s !== -1 && e > s) return JSON.parse(raw.slice(s, e + 1));
         }
       } catch (e) {}
+    } else if (WEB_RELAY_URL) {
+      try {
+        const relayTxt = await tryWebRelayText(targetUrl, 4000);
+        if (relayTxt) {
+          const s = relayTxt.indexOf('{');
+          const e = relayTxt.lastIndexOf('}');
+          if (s !== -1 && e > s) return JSON.parse(relayTxt.slice(s, e + 1));
+        }
+      } catch (_) {}
     }
     const candidates = [
       `https://r.jina.ai/${targetUrl}`,
@@ -339,6 +585,19 @@
     }
 
     const reqPromise = (async () => {
+      // 1순위 (모바일 웹/PWA): 설정된 Cloudflare Worker 전용 릴레이 우선 호출 (실패/미설정 시 즉시 폴백)
+      if (WEB_RELAY_URL && !window.AndroidChzzk) {
+        try {
+          const relayTxt = await tryWebRelayText(targetUrl, 4000);
+          if (relayTxt) {
+            const parsed = JSON.parse(relayTxt);
+            if (parsed && (parsed.code === 200 || parsed.content || parsed.period)) {
+              return parsed;
+            }
+          }
+        } catch (_) {}
+      }
+
       const tryJina = async () => {
         const res = await fetchWithTimeout(`https://r.jina.ai/${targetUrl}`, {
           method: 'GET',
@@ -835,6 +1094,8 @@
 
     var pendingVolume = null;
     var pendingMuted = null;
+    var pendingCommand = null;
+    var knownDuration = 0;
 
     function postParent(payload) {
       try {
@@ -938,15 +1199,6 @@
           }
         } catch(e) {}
       }
-      if (d.action === 'mute') pendingMuted = true;
-      else if (d.action === 'unmute') pendingMuted = false;
-      else if (d.action === 'setVolume') {
-        var reqVol = (typeof d.volume === 'number') ? d.volume : d.value;
-        if (typeof reqVol === 'number' && !isNaN(reqVol)) {
-          pendingVolume = Math.max(0, Math.min(100, Math.round(reqVol)));
-          pendingMuted = (pendingVolume <= 0);
-        }
-      }
 
       if (!player) return;
       try {
@@ -977,7 +1229,7 @@
         autoplay: ${autoplayVal},
         controls: 0,
         disablekb: 1,
-        fs: isShortMode ? 0 : 1,
+        fs: 0,
         hl: 'ko',
         modestbranding: 1,
         rel: 0,
@@ -1000,12 +1252,44 @@
             isReady = true;
             applyCaptionState();
             startTimeTracker();
+            if (pendingCommand) {
+              var pc = pendingCommand;
+              pendingCommand = null;
+              try {
+                if (pc.action === 'cueVideo' && pc.videoId && typeof player.cueVideoById === 'function') {
+                  videoId = String(pc.videoId);
+                  isPreloadOnly = true;
+                  playingNotified = false;
+                  errorTriggered = false;
+                  player.mute();
+                  player.cueVideoById(videoId, 0);
+                  postParent({ type: 'yt_cued', videoId: videoId });
+                  return;
+                } else if (pc.action === 'loadVideo' && pc.videoId && typeof player.loadVideoById === 'function') {
+                  videoId = String(pc.videoId);
+                  isPreloadOnly = false;
+                  manualPaused = false;
+                  playingNotified = false;
+                  errorTriggered = false;
+                  if (pc.muted === true) player.mute();
+                  else if (pc.muted === false) {
+                    if (typeof player.unMute === 'function') player.unMute();
+                    if (typeof pc.volume === 'number' && typeof player.setVolume === 'function') player.setVolume(Math.max(0, Math.min(100, Math.round(pc.volume))));
+                  }
+                  player.loadVideoById(videoId, pc.startSeconds || 0);
+                  postParent({ type: 'yt_ready' });
+                  return;
+                }
+              } catch (_) {}
+            }
             if (isPreloadOnly) {
               try {
                 player.mute();
-                player.playVideo();
+                if (typeof player.cueVideoById === 'function') {
+                  player.cueVideoById(videoId, 0);
+                }
               } catch (_) {}
-              postParent({ type: 'yt_preloaded' });
+              postParent({ type: 'yt_preloaded', videoId: videoId });
               return;
             }
             try {
@@ -1216,9 +1500,14 @@
           } else if (player && typeof player.getCurrentTime === 'function') {
             cur = player.getCurrentTime() || 0;
             dur = player.getDuration() || 0;
+            if (dur > 0 && isFinite(dur)) {
+              knownDuration = dur;
+            } else if (knownDuration > 0) {
+              dur = knownDuration;
+            }
             st = (typeof player.getPlayerState === 'function') ? player.getPlayerState() : -1;
             var vData = (typeof player.getVideoData === 'function') ? player.getVideoData() : null;
-            isLive = Boolean(vData && vData.isLive) || (dur === 0 && st === 1);
+            isLive = !isShortMode && (knownDuration <= 0) && (Boolean(vData && vData.isLive) || (dur === 0 && st === 1));
             if (cur > 0.05 || st === 1 || st === 3) {
               hideTapOverlay();
             }
@@ -1230,10 +1519,10 @@
             return;
           }
           if ((dur > 0 && isFinite(dur)) || isLive) {
-            postParent({ type: 'yt_timeupdate', currentTime: cur, duration: isLive ? 0 : dur, isLive: isLive });
+            postParent({ type: 'yt_timeupdate', currentTime: cur, duration: isLive ? 0 : dur, isLive: isLive, playerState: st });
           }
         } catch(err) {}
-      }, 220);
+      }, 500);
     }
 
     window.addEventListener('mousemove', function() { postParent({ type: 'yt_mousemove' }); }, { passive: true });
@@ -1280,7 +1569,12 @@
         }
       }
 
-      if (!player) return;
+      if (!player || !isReady) {
+        if (d.action === 'cueVideo' || d.action === 'loadVideo') {
+          pendingCommand = d;
+        }
+        return;
+      }
       try {
         if (d.action === 'activatePreloaded') {
           isPreloadOnly = false;
@@ -1300,9 +1594,31 @@
           }
           attemptAutoplay();
           postParent({ type: 'yt_ready' });
+        } else if (d.action === 'cueVideo' && d.videoId && typeof player.cueVideoById === 'function') {
+          videoId = String(d.videoId);
+          knownDuration = 0;
+          isPreloadOnly = true;
+          manualPaused = true;
+          errorTriggered = false;
+          playingNotified = false;
+          hideTapOverlay();
+          var fbBoxCue = document.getElementById('ytFallbackBox');
+          if (fbBoxCue) fbBoxCue.style.display = 'none';
+          try { player.pauseVideo(); } catch (_) {}
+          player.mute();
+          player.cueVideoById(videoId, 0);
+          postParent({ type: 'yt_cued', videoId: videoId });
         } else if (d.action === 'play') {
           isPreloadOnly = false;
           manualPaused = false;
+          if (d.muted === true) {
+            player.mute();
+          } else if (d.muted === false) {
+            if (typeof player.unMute === 'function') player.unMute();
+            if (typeof d.volume === 'number' && typeof player.setVolume === 'function') {
+              player.setVolume(Math.max(0, Math.min(100, Math.round(d.volume))));
+            }
+          }
           player.playVideo();
         } else if (d.action === 'pause') {
           manualPaused = true;
@@ -1335,6 +1651,7 @@
           if (typeof player.setPlaybackQuality === 'function') player.setPlaybackQuality(q);
         } else if (d.action === 'loadVideo' && d.videoId && typeof player.loadVideoById === 'function') {
           videoId = String(d.videoId);
+          knownDuration = 0;
           isPreloadOnly = false;
           manualPaused = false;
           errorTriggered = false;
@@ -1342,6 +1659,14 @@
           hideTapOverlay();
           var fbBoxReset = document.getElementById('ytFallbackBox');
           if (fbBoxReset) fbBoxReset.style.display = 'none';
+          if (d.muted === true) {
+            player.mute();
+          } else if (d.muted === false) {
+            if (typeof player.unMute === 'function') player.unMute();
+            if (typeof d.volume === 'number' && typeof player.setVolume === 'function') {
+              player.setVolume(Math.max(0, Math.min(100, Math.round(d.volume))));
+            }
+          }
           player.loadVideoById(videoId, d.startSeconds || 0);
         }
       } catch(e) {}
@@ -1395,9 +1720,102 @@
 
     // 1. System / Status
     if (path === '/api/health') return jsonResp({ status: 'ok', webMode: true });
-    if (path === '/api/system/version') return jsonResp({ success: true, version: '1.7.1', webMode: true });
+    if (path === '/api/system/version') {
+      const activeVer = window.AndroidChzzk
+        ? String(MOBILE_RELEASE_META.apkVersionName || '1.7.0')
+        : String(MOBILE_RELEASE_META.webVersion || '1.8.2');
+      return jsonResp({
+        success: true,
+        version: activeVer,
+        platform: window.AndroidChzzk ? 'android_apk' : 'static_web',
+        webVersion: String(MOBILE_RELEASE_META.webVersion || '1.8.2'),
+        apkVersionName: String(MOBILE_RELEASE_META.apkVersionName || '1.7.0'),
+        apkVersionCode: Number(MOBILE_RELEASE_META.apkVersionCode || 157),
+        webMode: true
+      });
+    }
     if (path.startsWith('/api/system/update')) {
-      return jsonResp({ success: true, hasUpdate: false, has_update: false, localVersion: '1.7.1', remoteVersion: '1.7.1', current_version: '1.7.1', latest_version: '1.7.1', webMode: true });
+      const activeVer = window.AndroidChzzk
+        ? String(MOBILE_RELEASE_META.apkVersionName || '1.7.0')
+        : String(MOBILE_RELEASE_META.webVersion || '1.8.2');
+      return jsonResp({
+        success: true,
+        hasUpdate: false,
+        has_update: false,
+        localVersion: activeVer,
+        remoteVersion: activeVer,
+        current_version: activeVer,
+        latest_version: activeVer,
+        webMode: true
+      });
+    }
+    if (path === '/api/system/reset-data' && method === 'POST') {
+      const target = String(urlObj.searchParams.get('target') || bodyObj.target || 'data').toLowerCase();
+      const results = { data: 0, media: 0, login: 0 };
+
+      const clearLocalUserData = (includeMultiview) => {
+        let removed = 0;
+        const keysToRemove = [];
+        try {
+          for (let idx = 0; idx < localStorage.length; idx++) {
+            const k = localStorage.key(idx);
+            if (!k) continue;
+            if (k.startsWith(LS_PREFIX)) {
+              keysToRemove.push(k);
+            } else if (includeMultiview && (k === 'chzzk_multiview_state_v2' || k === 'chzzk_mv_custom_presets_v1')) {
+              keysToRemove.push(k);
+            }
+          }
+          keysToRemove.forEach((k) => {
+            try { localStorage.removeItem(k); removed++; } catch (_) {}
+          });
+        } catch (_) {}
+        cachedLivesList = [];
+        cachedLivesTs = 0;
+        [liveDetailCache, chatAccessCache, emojiPackCache, ytChannelMetaCache, ytOembedCache, commentTokenVideoMap, channelChatIdMap].forEach((m) => {
+          Object.keys(m).forEach((k) => { delete m[k]; });
+        });
+        return removed;
+      };
+
+      const clearLocalMedia = async () => {
+        if (window.AndroidChzzk && typeof window.AndroidChzzk.clearNativeMediaAsync === 'function') {
+          const r = await clearAndroidMediaAsync('media');
+          return Number(r && r.deletedCount) || 0;
+        }
+        let count = 0;
+        [webCompletedRecordings, webCompletedClips, webLocalCaptures].forEach((arr) => {
+          arr.forEach((item) => {
+            if (item && item.path && String(item.path).startsWith('blob:')) {
+              try { URL.revokeObjectURL(item.path); } catch (_) {}
+            }
+            count++;
+          });
+          arr.splice(0, arr.length);
+        });
+        return count;
+      };
+
+      if (target === 'data') {
+        results.data = clearLocalUserData(false);
+      } else if (target === 'media') {
+        results.media = await clearLocalMedia();
+      } else if (target === 'login') {
+        results.login = 0;
+      } else if (target === 'factory') {
+        results.data = clearLocalUserData(true);
+        results.media = await clearLocalMedia();
+        try {
+          if (window.caches && caches.keys) {
+            const cKeys = await caches.keys();
+            await Promise.all(cKeys.map((k) => caches.delete(k)));
+          }
+        } catch (_) {}
+      } else {
+        return jsonResp({ success: false, error: '알 수 없는 초기화 대상입니다.' }, 400);
+      }
+
+      return jsonResp({ success: true, target, results, webMode: true });
     }
     if (path === '/api/network/config') return jsonResp({ success: true, config: { use_cloudflare: false } });
     if (path.startsWith('/api/user/')) {
@@ -2284,7 +2702,27 @@
       const bms = lsGet('yt_bookmarks', []);
 
       let shorts = [];
-      if (reqChannelId) {
+      let usedInnerTubeShorts = false;
+      if (canUseInnerTube()) {
+        try {
+          const seedForIt = reqKw || kws[pageNum % Math.max(1, kws.length)] || '치지직';
+          const itShorts = await window.YtInnerTube.getShorts({
+            keyword: reqChannelId ? '' : seedForIt,
+            channelId: reqChannelId,
+            page: pageNum
+          });
+          if (itShorts && Array.isArray(itShorts.shorts) && itShorts.shorts.length > 0) {
+            shorts = itShorts.shorts;
+            usedInnerTubeShorts = true;
+            recordYtSource('/api/youtube/shorts', 'innertube', `count=${shorts.length}`);
+          } else {
+            recordYtSource('/api/youtube/shorts', 'fallback', 'empty');
+          }
+        } catch (_) {
+          recordYtSource('/api/youtube/shorts', 'fallback', 'error');
+        }
+      }
+      if (!usedInnerTubeShorts && reqChannelId) {
         const chData = await invidiousFetchJson(`/api/v1/channels/${reqChannelId}/shorts?hl=ko`);
         const chRaw = (chData && Array.isArray(chData.videos)) ? chData.videos : (Array.isArray(chData) ? chData : []);
         shorts = chRaw.map(mapInvidiousVideo).filter(v => v.videoId && (!v.lengthSeconds || v.lengthSeconds <= 90));
@@ -2294,7 +2732,7 @@
             shorts = pCh.relatedStreams.map(mapPipedVideo).filter(v => v.videoId && v.lengthSeconds > 0 && v.lengthSeconds <= 68);
           }
         }
-      } else {
+      } else if (!usedInnerTubeShorts) {
         const pool = [];
         if (reqKw) {
           pool.push(reqKw);
@@ -2380,17 +2818,32 @@
       const kws = lsGet('yt_keywords', ['치지직', '스텔라이브', '게임']);
       const q = kws[Math.floor(Math.random() * kws.length)] || '치지직';
       let videos = [];
-      const rawInv = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(q)}&type=video&region=KR&hl=ko`);
-      if (Array.isArray(rawInv) && rawInv.length > 0) {
-        videos = rawInv.filter(x => x.type === 'video' || x.videoId).map(mapInvidiousVideo);
-      } else {
-        const rawPiped = await pipedFetchJson(`/search?q=${encodeURIComponent(q)}&filter=videos&region=KR`);
-        if (rawPiped && Array.isArray(rawPiped.items)) {
-          videos = rawPiped.items.filter(x => x.url).map(mapPipedVideo);
+      if (canUseInnerTube()) {
+        try {
+          const itRec = await window.YtInnerTube.getRecommendations(kws);
+          if (itRec && Array.isArray(itRec.videos) && itRec.videos.length > 0) {
+            videos = itRec.videos;
+            recordYtSource('/api/youtube/recommendations', 'innertube', `count=${videos.length}`);
+          } else {
+            recordYtSource('/api/youtube/recommendations', 'fallback', 'empty');
+          }
+        } catch (_) {
+          recordYtSource('/api/youtube/recommendations', 'fallback', 'error');
+        }
+      }
+      if (videos.length === 0) {
+        const rawInv = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(q)}&type=video&region=KR&hl=ko`);
+        if (Array.isArray(rawInv) && rawInv.length > 0) {
+          videos = rawInv.filter(x => x.type === 'video' || x.videoId).map(mapInvidiousVideo);
         } else {
-          const trend = await pipedFetchJson('/trending?region=KR') || await invidiousFetchJson('/api/v1/trending?region=KR&hl=ko');
-          if (Array.isArray(trend)) {
-            videos = trend.map(x => x.videoId ? mapInvidiousVideo(x) : mapPipedVideo(x));
+          const rawPiped = await pipedFetchJson(`/search?q=${encodeURIComponent(q)}&filter=videos&region=KR`);
+          if (rawPiped && Array.isArray(rawPiped.items)) {
+            videos = rawPiped.items.filter(x => x.url).map(mapPipedVideo);
+          } else {
+            const trend = await pipedFetchJson('/trending?region=KR') || await invidiousFetchJson('/api/v1/trending?region=KR&hl=ko');
+            if (Array.isArray(trend)) {
+              videos = trend.map(x => x.videoId ? mapInvidiousVideo(x) : mapPipedVideo(x));
+            }
           }
         }
       }
@@ -2399,35 +2852,59 @@
     }
     if (path === '/api/youtube/search') {
       const q = urlObj.searchParams.get('query') || urlObj.searchParams.get('q') || '';
-      let raw = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(q)}&region=KR&hl=ko`);
+      const cont = urlObj.searchParams.get('continuation') || '';
       let videos = [];
       let channels = [];
-      if (Array.isArray(raw) && raw.length > 0) {
-        videos = raw.filter(x => x.type === 'video' || x.videoId).map(mapInvidiousVideo);
-        channels = raw.filter(x => x.type === 'channel').map(c => {
-          const cid = cleanYtId(c.authorId);
-          const cname = sanitizeText(c.author);
-          const subStr = c.subCount ? `${Number(c.subCount).toLocaleString()}명` : '';
-          const thumb = resolveAvatarUrl(c, true);
-          if (cid && thumb && !thumb.includes('favicon.png')) {
-            ytChannelMetaCache[cid] = { ts: Date.now(), channelId: cid, channelName: cname, avatar: thumb, subscriberCount: subStr };
+      let nextContinuation = null;
+      if (canUseInnerTube()) {
+        try {
+          const itSearch = await window.YtInnerTube.search(q, { continuation: cont || undefined });
+          if (itSearch && ((Array.isArray(itSearch.videos) && itSearch.videos.length > 0) || (Array.isArray(itSearch.channels) && itSearch.channels.length > 0))) {
+            videos = itSearch.videos || [];
+            channels = itSearch.channels || [];
+            nextContinuation = itSearch.continuation || null;
+            channels.forEach(c => {
+              if (c.channelId && c.thumbnail && !c.thumbnail.includes('favicon.png')) {
+                ytChannelMetaCache[c.channelId] = { ts: Date.now(), channelId: c.channelId, channelName: c.channelName, avatar: c.thumbnail, subscriberCount: c.subscriberCount || '' };
+              }
+            });
+            recordYtSource('/api/youtube/search', 'innertube', `v=${videos.length},c=${channels.length}`);
+          } else {
+            recordYtSource('/api/youtube/search', 'fallback', 'empty');
           }
-          return { channelId: cid, channelName: cname, thumbnail: thumb, subscriberCount: subStr };
-        });
-      } else {
-        const pData = await pipedFetchJson(`/search?q=${encodeURIComponent(q)}&filter=all&region=KR`);
-        const pItems = (pData && Array.isArray(pData.items)) ? pData.items : [];
-        videos = pItems.filter(x => x.type === 'stream' || (x.url && x.url.includes('watch?v='))).map(mapPipedVideo);
-        channels = pItems.filter(x => x.type === 'channel').map(c => {
-          const cid = cleanYtId((c.url || '').split('/').pop());
-          const cname = sanitizeText(c.name || '');
-          const subStr = (c.subscribers >= 0) ? `${Number(c.subscribers).toLocaleString()}명` : '';
-          const thumb = resolveAvatarUrl(c, true);
-          if (cid && thumb && !thumb.includes('favicon.png')) {
-            ytChannelMetaCache[cid] = { ts: Date.now(), channelId: cid, channelName: cname, avatar: thumb, subscriberCount: subStr };
-          }
-          return { channelId: cid, channelName: cname, thumbnail: thumb, subscriberCount: subStr };
-        });
+        } catch (_) {
+          recordYtSource('/api/youtube/search', 'fallback', 'error');
+        }
+      }
+      if (videos.length === 0 && channels.length === 0) {
+        let raw = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(q)}&region=KR&hl=ko`);
+        if (Array.isArray(raw) && raw.length > 0) {
+          videos = raw.filter(x => x.type === 'video' || x.videoId).map(mapInvidiousVideo);
+          channels = raw.filter(x => x.type === 'channel').map(c => {
+            const cid = cleanYtId(c.authorId);
+            const cname = sanitizeText(c.author);
+            const subStr = c.subCount ? `${Number(c.subCount).toLocaleString()}명` : '';
+            const thumb = resolveAvatarUrl(c, true);
+            if (cid && thumb && !thumb.includes('favicon.png')) {
+              ytChannelMetaCache[cid] = { ts: Date.now(), channelId: cid, channelName: cname, avatar: thumb, subscriberCount: subStr };
+            }
+            return { channelId: cid, channelName: cname, thumbnail: thumb, subscriberCount: subStr };
+          });
+        } else {
+          const pData = await pipedFetchJson(`/search?q=${encodeURIComponent(q)}&filter=all&region=KR`);
+          const pItems = (pData && Array.isArray(pData.items)) ? pData.items : [];
+          videos = pItems.filter(x => x.type === 'stream' || (x.url && x.url.includes('watch?v='))).map(mapPipedVideo);
+          channels = pItems.filter(x => x.type === 'channel').map(c => {
+            const cid = cleanYtId((c.url || '').split('/').pop());
+            const cname = sanitizeText(c.name || '');
+            const subStr = (c.subscribers >= 0) ? `${Number(c.subscribers).toLocaleString()}명` : '';
+            const thumb = resolveAvatarUrl(c, true);
+            if (cid && thumb && !thumb.includes('favicon.png')) {
+              ytChannelMetaCache[cid] = { ts: Date.now(), channelId: cid, channelName: cname, avatar: thumb, subscriberCount: subStr };
+            }
+            return { channelId: cid, channelName: cname, thumbnail: thumb, subscriberCount: subStr };
+          });
+        }
       }
       videos.forEach(v => {
         if (v.channelId && !v.channelThumbnail && ytChannelMetaCache[v.channelId]) {
@@ -2436,21 +2913,36 @@
         }
       });
       await localizeVideosWithOEmbed(videos, 24);
-      return jsonResp({ success: true, query: q, videos, channels, total: videos.length });
+      return jsonResp({ success: true, query: q, videos, channels, total: videos.length, continuation: nextContinuation });
     }
     if (path.startsWith('/api/youtube/related/')) {
       const vid = cleanYtId(path.split('/').pop());
       let related = [];
-      const data = await invidiousFetchJson(`/api/v1/videos/${vid}?hl=ko`);
-      if (data && Array.isArray(data.recommendedVideos) && data.recommendedVideos.length > 0) {
-        related = data.recommendedVideos.map(mapInvidiousVideo);
-      } else {
-        const kws = lsGet('yt_keywords', ['치지직', '게임']);
-        const fallbackRaw = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(kws[0] || '치지직')}&type=video&region=KR&hl=ko`) || await pipedFetchJson('/trending?region=KR');
-        if (Array.isArray(fallbackRaw)) {
-          related = fallbackRaw
-            .map(x => x.videoId ? mapInvidiousVideo(x) : mapPipedVideo(x))
-            .filter(v => v.videoId && v.videoId !== vid);
+      if (canUseInnerTube()) {
+        try {
+          const itNext = await window.YtInnerTube.getNext(vid, { includeComments: false });
+          if (itNext && Array.isArray(itNext.related) && itNext.related.length > 0) {
+            related = itNext.related;
+            recordYtSource('/api/youtube/related', 'innertube', `count=${related.length}`);
+          } else {
+            recordYtSource('/api/youtube/related', 'fallback', 'empty');
+          }
+        } catch (_) {
+          recordYtSource('/api/youtube/related', 'fallback', 'error');
+        }
+      }
+      if (related.length === 0) {
+        const data = await invidiousFetchJson(`/api/v1/videos/${vid}?hl=ko`);
+        if (data && Array.isArray(data.recommendedVideos) && data.recommendedVideos.length > 0) {
+          related = data.recommendedVideos.map(mapInvidiousVideo);
+        } else {
+          const kws = lsGet('yt_keywords', ['치지직', '게임']);
+          const fallbackRaw = await invidiousFetchJson(`/api/v1/search?q=${encodeURIComponent(kws[0] || '치지직')}&type=video&region=KR&hl=ko`) || await pipedFetchJson('/trending?region=KR');
+          if (Array.isArray(fallbackRaw)) {
+            related = fallbackRaw
+              .map(x => x.videoId ? mapInvidiousVideo(x) : mapPipedVideo(x))
+              .filter(v => v.videoId && v.videoId !== vid);
+          }
         }
       }
       await localizeVideosWithOEmbed(related, 20);
@@ -2494,9 +2986,122 @@
       if (nextToken) commentTokenVideoMap[nextToken] = vid;
       return jsonResp({ success: true, replies, nextToken, continuationToken: nextToken });
     }
+    if (path.startsWith('/api/youtube/video-meta/')) {
+      const vid = cleanYtId(path.split('/').pop());
+      if (!vid) return jsonResp({ success: false });
+      window.__ytVideoMetaCache = window.__ytVideoMetaCache || {};
+      if (window.__ytVideoMetaCache[vid]) {
+        return jsonResp({ success: true, ...window.__ytVideoMetaCache[vid] });
+      }
+      let meta = null;
+      if (canUseInnerTube() && typeof window.YtInnerTube.getVideoMeta === 'function') {
+        try {
+          const itMeta = await window.YtInnerTube.getVideoMeta(vid);
+          if (itMeta && (itMeta.channelName || itMeta.channelId || itMeta.title)) {
+            meta = {
+              videoId: vid,
+              title: sanitizeText(itMeta.title || ''),
+              channelName: sanitizeText(itMeta.channelName || ''),
+              channelId: String(itMeta.channelId || '').trim(),
+              channelAvatar: itMeta.channelAvatar || '',
+              viewCount: sanitizeText(itMeta.viewCount || ''),
+              dateText: formatKoreanRelativeTime(itMeta.dateText || ''),
+              description: sanitizeText(itMeta.description || '')
+            };
+            recordYtSource('/api/youtube/video-meta', 'innertube', `vid=${vid}`);
+          }
+        } catch (_) {}
+      }
+      if (!meta) {
+        try {
+          const invData = await invidiousFetchJson(`/api/v1/videos/${vid}`, 10000);
+          if (invData && (invData.author || invData.authorId || invData.title)) {
+            const avatar = Array.isArray(invData.authorThumbnails) && invData.authorThumbnails.length > 0
+              ? (invData.authorThumbnails[invData.authorThumbnails.length - 1].url || invData.authorThumbnails[0].url || '')
+              : '';
+            meta = {
+              videoId: vid,
+              title: sanitizeText(invData.title || ''),
+              channelName: sanitizeText(invData.author || ''),
+              channelId: String(invData.authorId || '').trim(),
+              channelAvatar: avatar,
+              viewCount: invData.viewCount ? `조회수 ${Number(invData.viewCount).toLocaleString()}회` : '',
+              dateText: formatKoreanRelativeTime(invData.publishedText || ''),
+              description: sanitizeText(invData.description || '')
+            };
+            recordYtSource('/api/youtube/video-meta', 'fallback', `invidious:${vid}`);
+          }
+        } catch (_) {}
+      }
+      if (!meta) {
+        try {
+          const oembedRes = await proxyFetchJson(`https://www.youtube.com/oembed?url=${encodeURIComponent('https://www.youtube.com/watch?v=' + vid)}&format=json`);
+          if (oembedRes && (oembedRes.author_name || oembedRes.title)) {
+            meta = {
+              videoId: vid,
+              title: sanitizeText(oembedRes.title || ''),
+              channelName: sanitizeText(oembedRes.author_name || ''),
+              channelId: '',
+              channelAvatar: '',
+              viewCount: '',
+              dateText: '',
+              description: ''
+            };
+          }
+        } catch (_) {}
+      }
+      if (meta) {
+        window.__ytVideoMetaCache[vid] = meta;
+        return jsonResp({ success: true, ...meta });
+      }
+      return jsonResp({ success: false, videoId: vid });
+    }
     if (path.startsWith('/api/youtube/comments/')) {
       const vid = cleanYtId(path.split('/').pop());
       const cont = urlObj.searchParams.get('continuation') || '';
+
+      let comments = [];
+      let nextCont = null;
+      let itVideoInfo = null;
+      if (canUseInnerTube()) {
+        try {
+          const itNext = await window.YtInnerTube.getNext(vid, { continuation: cont || undefined, includeComments: true });
+          if (itNext && Array.isArray(itNext.comments) && itNext.comments.length > 0) {
+            comments = itNext.comments.map(c => ({
+              ...c,
+              author: sanitizeText(c.author || '익명'),
+              content: sanitizeText(c.content || ''),
+              published: formatKoreanRelativeTime(c.published || '')
+            }));
+            nextCont = itNext.continuationToken || null;
+            if (nextCont) commentTokenVideoMap[nextCont] = vid;
+            if (itNext.videoInfo && (itNext.videoInfo.title || itNext.videoInfo.description)) {
+              itVideoInfo = {
+                title: sanitizeText(itNext.videoInfo.title || ''),
+                description: sanitizeText(itNext.videoInfo.description || ''),
+                viewCount: sanitizeText(itNext.videoInfo.viewCount || ''),
+                dateText: formatKoreanRelativeTime(itNext.videoInfo.dateText || '')
+              };
+            }
+            recordYtSource('/api/youtube/comments', 'innertube', `count=${comments.length}`);
+          } else {
+            recordYtSource('/api/youtube/comments', 'fallback', 'empty');
+          }
+        } catch (_) {
+          recordYtSource('/api/youtube/comments', 'fallback', 'error');
+        }
+      }
+
+      if (comments.length > 0) {
+        return jsonResp({
+          success: true,
+          comments,
+          continuationToken: nextCont,
+          hasMore: Boolean(nextCont),
+          videoInfo: itVideoInfo || {}
+        });
+      }
+
       const ep = `/api/v1/comments/${vid}?hl=ko` + (cont ? `&continuation=${encodeURIComponent(cont)}` : '');
       const [cData, vData, oemData] = await Promise.all([
         invidiousFetchJson(ep),
@@ -2504,8 +3109,6 @@
         cont ? Promise.resolve(null) : fetchYoutubeOembed(vid)
       ]);
 
-      let comments = [];
-      let nextCont = null;
       if (cData && Array.isArray(cData.comments) && cData.comments.length > 0) {
         comments = cData.comments.map(c => {
           const rTok = c.replies ? (c.replies.continuation || '') : '';
@@ -2577,14 +3180,41 @@
           subscriberCount: chMeta.subscriberCount
         });
       }
-      const [chMeta, data] = await Promise.all([
-        fetchYoutubeChannelMetaCached(cid),
-        invidiousFetchJson(`/api/v1/channels/${cid}/videos?hl=ko`)
-      ]);
-      let videos = (data && Array.isArray(data.videos)) ? data.videos.map(mapInvidiousVideo) : [];
-      let avatar = chMeta.avatar || '';
-      let chName = chMeta.channelName || '';
-      let subCount = chMeta.subscriberCount || '';
+
+      let videos = [];
+      let avatar = '';
+      let chName = '';
+      let subCount = '';
+      if (canUseInnerTube()) {
+        try {
+          const itCh = await window.YtInnerTube.getChannel(cid, { tab: 'videos' });
+          if (itCh && Array.isArray(itCh.videos) && itCh.videos.length > 0) {
+            videos = itCh.videos;
+            avatar = itCh.avatar && !itCh.avatar.includes('favicon.png') ? itCh.avatar : '';
+            chName = sanitizeText(itCh.channelName || '');
+            subCount = sanitizeText(itCh.subscriberCount || '');
+            if (cid && (avatar || chName)) {
+              ytChannelMetaCache[cid] = { ts: Date.now(), channelId: cid, channelName: chName, avatar, subscriberCount: subCount };
+            }
+            recordYtSource('/api/youtube/channel', 'innertube', `count=${videos.length}`);
+          } else {
+            recordYtSource('/api/youtube/channel', 'fallback', 'empty');
+          }
+        } catch (_) {
+          recordYtSource('/api/youtube/channel', 'fallback', 'error');
+        }
+      }
+
+      if (videos.length === 0) {
+        const [chMeta, data] = await Promise.all([
+          fetchYoutubeChannelMetaCached(cid),
+          invidiousFetchJson(`/api/v1/channels/${cid}/videos?hl=ko`)
+        ]);
+        videos = (data && Array.isArray(data.videos)) ? data.videos.map(mapInvidiousVideo) : [];
+        avatar = chMeta.avatar || avatar;
+        chName = chMeta.channelName || chName;
+        subCount = chMeta.subscriberCount || subCount;
+      }
 
       if (videos.length === 0 || !avatar) {
         const pCh = await pipedFetchJson(`/channel/${cid}`);
@@ -3060,6 +3690,7 @@
 
       rec.start(1000);
       webRecorderJobs[jobId] = jobObj;
+      if (window.recorderUI && typeof window.recorderUI.loadJobs === 'function') window.recorderUI.loadJobs();
       return jsonResp({ success: true, job_id: jobId, job: jobObj });
     }
 
@@ -3105,6 +3736,7 @@
         job.elapsed_seconds = Math.floor(Date.now() / 1000 - job.start_time);
         if (typeof job.recorder.pause === 'function') job.recorder.pause();
         job.status = 'paused';
+        if (window.recorderUI && typeof window.recorderUI.loadJobs === 'function') window.recorderUI.loadJobs();
         return jsonResp({ success: true });
       }
       return jsonResp({ success: false });
@@ -3122,6 +3754,7 @@
         job.start_time = Date.now() / 1000 - (job.elapsed_seconds || 0);
         if (typeof job.recorder.resume === 'function') job.recorder.resume();
         job.status = 'recording';
+        if (window.recorderUI && typeof window.recorderUI.loadJobs === 'function') window.recorderUI.loadJobs();
         return jsonResp({ success: true });
       }
       return jsonResp({ success: false });
@@ -3140,6 +3773,7 @@
           job.elapsed_seconds = Math.floor(Date.now() / 1000 - job.start_time);
         }
         job.recorder.stop();
+        if (window.recorderUI && typeof window.recorderUI.loadJobs === 'function') window.recorderUI.loadJobs();
         return jsonResp({ success: true });
       }
       return jsonResp({ success: false });
@@ -3169,19 +3803,31 @@
     }
 
     if (path === '/api/recordings') {
-      if (window.AndroidChzzk && typeof window.AndroidChzzk.listNativeRecordings === 'function') {
-        try {
-          return jsonResp(JSON.parse(window.AndroidChzzk.listNativeRecordings()));
-        } catch (e) {}
+      if (window.AndroidChzzk) {
+        if (typeof window.AndroidChzzk.listMediaAsync === 'function') {
+          const r = await listAndroidMediaAsync('recordings');
+          if (r && r.success) return jsonResp({ recordings: r.items || r.recordings || [] });
+        }
+        if (typeof window.AndroidChzzk.listNativeRecordings === 'function') {
+          try {
+            return jsonResp(JSON.parse(window.AndroidChzzk.listNativeRecordings()));
+          } catch (e) {}
+        }
       }
       return jsonResp({ recordings: webCompletedRecordings });
     }
 
     if (path === '/api/captures') {
-      if (window.AndroidChzzk && typeof window.AndroidChzzk.listNativeCaptures === 'function') {
-        try {
-          return jsonResp(JSON.parse(window.AndroidChzzk.listNativeCaptures()));
-        } catch (e) {}
+      if (window.AndroidChzzk) {
+        if (typeof window.AndroidChzzk.listMediaAsync === 'function') {
+          const r = await listAndroidMediaAsync('captures');
+          if (r && r.success) return jsonResp({ captures: r.items || r.captures || [] });
+        }
+        if (typeof window.AndroidChzzk.listNativeCaptures === 'function') {
+          try {
+            return jsonResp(JSON.parse(window.AndroidChzzk.listNativeCaptures()));
+          } catch (e) {}
+        }
       }
       return jsonResp({ captures: webLocalCaptures });
     }
@@ -3213,6 +3859,66 @@
       });
       if (window.recorderUI) window.recorderUI.loadCaptures().then(() => window.recorderUI.render());
       return jsonResp({ success: true, filename: cleanName, filePath: capBlobUrl });
+    }
+
+    if (path === '/api/recordings/save-screen' && method === 'POST') {
+      const rawFname = urlObj.searchParams.get('filename') || `screen_${Date.now()}.webm`;
+      const safeName = sanitizeText(rawFname).replace(/[\\/*?:"<>|]/g, '_').replace(/\.\.+/g, '_');
+      if (!bodyBlob || bodyBlob.size === 0) {
+        return jsonResp({ success: false, error: '저장할 화면 녹화 데이터가 비어 있습니다.' });
+      }
+      if (window.AndroidChzzk && typeof window.AndroidChzzk.beginFileWrite === 'function') {
+        const resObj = await writeBlobViaAndroidChunks('recordings', safeName, bodyBlob);
+        if (!resObj.success) {
+          return jsonResp({ success: false, error: resObj.error || '안드로이드 화면 녹화 저장 실패' });
+        }
+        if (window.recorderUI) window.recorderUI.loadRecordings().then(() => window.recorderUI.render());
+        if (window.editorUI && typeof window.editorUI.loadSources === 'function') window.editorUI.loadSources();
+        return jsonResp({
+          success: true,
+          filename: resObj.filename || safeName,
+          filePath: resObj.path || '',
+          size: resObj.size || bodyBlob.size
+        });
+      }
+
+      let savedToDir = false;
+      if (selectedDirectoryHandle && typeof selectedDirectoryHandle.getFileHandle === 'function') {
+        try {
+          const fh = await selectedDirectoryHandle.getFileHandle(safeName, { create: true });
+          const writable = await fh.createWritable();
+          await writable.write(bodyBlob);
+          await writable.close();
+          savedToDir = true;
+        } catch (_) {}
+      }
+
+      const scrBlobUrl = URL.createObjectURL(bodyBlob);
+      if (!savedToDir) {
+        const a = document.createElement('a');
+        a.href = scrBlobUrl;
+        a.download = safeName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+
+      webCompletedRecordings.unshift({
+        name: safeName,
+        path: scrBlobUrl,
+        size: bodyBlob.size,
+        modified: Date.now() / 1000,
+        isBlob: true
+      });
+      if (window.recorderUI) window.recorderUI.loadRecordings().then(() => window.recorderUI.render());
+      if (window.editorUI && typeof window.editorUI.loadSources === 'function') window.editorUI.loadSources();
+      return jsonResp({
+        success: true,
+        filename: safeName,
+        filePath: scrBlobUrl,
+        size: bodyBlob.size,
+        savedToDir
+      });
     }
 
     if (path === '/api/recordings/rename' && method === 'POST') {
@@ -3255,10 +3961,16 @@
     }
 
     if (path === '/api/clips/files') {
-      if (window.AndroidChzzk && typeof window.AndroidChzzk.listNativeClips === 'function') {
-        try {
-          return jsonResp(JSON.parse(window.AndroidChzzk.listNativeClips()));
-        } catch (e) {}
+      if (window.AndroidChzzk) {
+        if (typeof window.AndroidChzzk.listMediaAsync === 'function') {
+          const r = await listAndroidMediaAsync('clips');
+          if (r && r.success) return jsonResp({ clips: r.items || r.clips || [] });
+        }
+        if (typeof window.AndroidChzzk.listNativeClips === 'function') {
+          try {
+            return jsonResp(JSON.parse(window.AndroidChzzk.listNativeClips()));
+          } catch (e) {}
+        }
       }
       return jsonResp({ clips: webCompletedClips });
     }
@@ -3365,6 +4077,348 @@
     }
   }
 
+  // ================= 웹/APK 전용: 사용자 데이터 JSON 백업 내보내기 / 복원 (M-05) =================
+  async function exportUserDataBackup() {
+    if (!window.__IS_STATIC_WEB__) return { success: false, error: '정적 웹/APK 전용 기능입니다.' };
+    try {
+      const data = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(LS_PREFIX)) {
+          data[k] = localStorage.getItem(k);
+        }
+      }
+      const payload = {
+        schemaVersion: 1,
+        exportedAt: new Date().toISOString(),
+        app: 'TheChzzk',
+        platform: window.AndroidChzzk ? 'android_apk' : 'static_web',
+        data
+      };
+      const jsonText = JSON.stringify(payload, null, 2);
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, '0');
+      const filename = `TheChzzk_backup_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
+
+      if (window.AndroidChzzk && typeof window.AndroidChzzk.beginFileWrite === 'function') {
+        const res = await writeBlobViaAndroidChunks('backups', filename, blob);
+        if (res.success) {
+          if (window.app) window.app.showToast(`백업 파일 저장 완료: 내부저장소/TheChzzk/backups/${res.filename || filename}`, 'success');
+          return res;
+        }
+        if (window.app) window.app.showToast(res.error || '백업 파일 저장 실패', 'error');
+        return res;
+      }
+
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => { try { URL.revokeObjectURL(blobUrl); } catch (_) {} }, 10000);
+      if (window.app) window.app.showToast(`백업 파일이 다운로드되었습니다: ${filename}`, 'success');
+      return { success: true, filename, keyCount: Object.keys(data).length };
+    } catch (e) {
+      if (window.app) window.app.showToast('데이터 백업 중 오류가 발생했습니다.', 'error');
+      return { success: false, error: e && e.message ? e.message : '백업 오류' };
+    }
+  }
+
+  function normalizeImportedChzzkBookmark(raw, fallbackChannelId = '') {
+    if (!raw || typeof raw !== 'object') return null;
+    const cid = String(raw.channelId || raw.channel_id || fallbackChannelId || '').trim();
+    if (!cid || cid.length < 8 || !/^[a-zA-Z0-9_-]+$/.test(cid)) return null;
+    const cname = sanitizeText(raw.channelName || raw.channel_name || cid);
+    const cimg = (typeof raw.channelImageUrl === 'string' && raw.channelImageUrl.trim())
+      ? raw.channelImageUrl.trim()
+      : ((typeof raw.channel_image_url === 'string' && raw.channel_image_url.trim())
+        ? raw.channel_image_url.trim()
+        : './static/img/favicon.png');
+    return {
+      channelId: cid,
+      channelName: cname,
+      channelImageUrl: cimg,
+      notify: raw.notify !== undefined ? Boolean(raw.notify) : (raw.notify_enabled !== undefined ? Boolean(raw.notify_enabled) : true),
+      addedAt: raw.addedAt || raw.added_at || new Date().toISOString()
+    };
+  }
+
+  function mergeChzzkBookmarksFromEntries(entries) {
+    const existing = Array.isArray(lsGet('bookmarks', [])) ? lsGet('bookmarks', []) : [];
+    const seen = new Set();
+    const merged = [];
+    existing.forEach(item => {
+      const norm = normalizeImportedChzzkBookmark(item);
+      if (norm && !seen.has(norm.channelId)) {
+        seen.add(norm.channelId);
+        merged.push(norm);
+      }
+    });
+
+    let added = 0;
+    let skipped = 0;
+    (Array.isArray(entries) ? entries : []).forEach(item => {
+      const norm = normalizeImportedChzzkBookmark(item);
+      if (!norm) return;
+      if (seen.has(norm.channelId)) {
+        skipped++;
+      } else {
+        seen.add(norm.channelId);
+        merged.push(norm);
+        added++;
+      }
+    });
+
+    lsSet('bookmarks', merged);
+    return { added, skipped, total: merged.length };
+  }
+
+  function mergeYoutubeBookmarksFromEntries(entries) {
+    const existing = Array.isArray(lsGet('yt_bookmarks', [])) ? lsGet('yt_bookmarks', []) : [];
+    const seen = new Set();
+    const merged = [];
+    existing.forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      const cid = String(item.channelId || item.channel_id || '').trim();
+      if (!cid || seen.has(cid)) return;
+      seen.add(cid);
+      merged.push(item);
+    });
+
+    let added = 0;
+    (Array.isArray(entries) ? entries : []).forEach(item => {
+      if (!item || typeof item !== 'object') return;
+      const cid = String(item.channelId || item.channel_id || '').trim();
+      if (!cid || seen.has(cid)) return;
+      seen.add(cid);
+      merged.push({
+        channelId: cid,
+        channelName: sanitizeText(item.channelName || item.name || cid),
+        thumbnail: typeof item.thumbnail === 'string' ? item.thumbnail : (typeof item.avatar === 'string' ? item.avatar : ''),
+        addedAt: item.addedAt || new Date().toISOString()
+      });
+      added++;
+    });
+
+    if (added > 0) lsSet('yt_bookmarks', merged);
+    return { added, total: merged.length };
+  }
+
+  function extractPcBookmarkEntries(parsed) {
+    if (Array.isArray(parsed)) {
+      return parsed.map(x => normalizeImportedChzzkBookmark(x)).filter(Boolean);
+    }
+    if (parsed && typeof parsed === 'object') {
+      const out = [];
+      Object.keys(parsed).forEach(k => {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') return;
+        const val = parsed[k];
+        if (!val || typeof val !== 'object' || Array.isArray(val)) return;
+        const looksLikeChannelKey = /^[a-f0-9]{16,64}$/i.test(k) || Boolean(val.channelId || val.channel_id || val.channelName || val.channel_name);
+        if (!looksLikeChannelKey) return;
+        const norm = normalizeImportedChzzkBookmark(val, k);
+        if (norm) out.push(norm);
+      });
+      return out;
+    }
+    return [];
+  }
+
+  function refreshAppBookmarksAfterMerge() {
+    if (window.app) {
+      if (typeof window.app.fetchBookmarks === 'function') {
+        window.app.fetchBookmarks();
+      }
+      if (typeof window.app.renderMobileHomeBookmarks === 'function') {
+        window.app.renderMobileHomeBookmarks();
+      }
+    }
+    if (window.youtubeUI && typeof window.youtubeUI.loadBookmarks === 'function') {
+      try { window.youtubeUI.loadBookmarks(); } catch (_) {}
+    }
+  }
+
+  async function importUserDataBackup(rawText) {
+    if (!window.__IS_STATIC_WEB__) return { success: false, error: '정적 웹/APK 전용 기능입니다.' };
+    try {
+      const trimmed = String(rawText || '').trim();
+      if (!trimmed) {
+        const msg = '가져올 JSON 내용이 비어 있습니다.';
+        if (window.app) window.app.showToast(msg, 'warning');
+        return { success: false, error: msg };
+      }
+      const parsed = JSON.parse(trimmed);
+
+      // Case A: Mobile backup JSON (schemaVersion === 1)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.schemaVersion === 1 && parsed.data && typeof parsed.data === 'object' && !Array.isArray(parsed.data)) {
+        if (parsed.mergeBookmarks === true) {
+          let chzzkEntries = [];
+          const rawBm = parsed.data[LS_PREFIX + 'bookmarks'];
+          if (rawBm) {
+            const bmParsed = (typeof rawBm === 'string') ? JSON.parse(rawBm) : rawBm;
+            chzzkEntries = extractPcBookmarkEntries(bmParsed);
+          }
+          const chzzkRes = mergeChzzkBookmarksFromEntries(chzzkEntries);
+
+          let ytAdded = 0;
+          const rawYtBm = parsed.data[LS_PREFIX + 'yt_bookmarks'];
+          if (rawYtBm) {
+            try {
+              const ytParsed = (typeof rawYtBm === 'string') ? JSON.parse(rawYtBm) : rawYtBm;
+              const ytArr = Array.isArray(ytParsed) ? ytParsed : Object.values(ytParsed || {});
+              ytAdded = mergeYoutubeBookmarksFromEntries(ytArr).added;
+            } catch (_) {}
+          }
+
+          refreshAppBookmarksAfterMerge();
+          const msg = ytAdded > 0
+            ? `즐겨찾기 ${chzzkRes.added}개, 유튜브 ${ytAdded}개 병합 완료 (중복 ${chzzkRes.skipped}개 제외, 총 ${chzzkRes.total}개)`
+            : `PC 즐겨찾기 ${chzzkRes.added}개 병합 완료 (중복 ${chzzkRes.skipped}개 제외, 총 ${chzzkRes.total}개)`;
+          if (window.app) window.app.showToast(msg, 'success');
+          return { success: true, mode: 'bookmarks_merge', ...chzzkRes, ytAdded };
+        }
+
+        let restoredCount = 0;
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+        Object.keys(parsed.data).forEach((k) => {
+          if (!k || forbiddenKeys.has(k) || !k.startsWith(LS_PREFIX)) return;
+          const val = parsed.data[k];
+          if (val === null || val === undefined) return;
+          const serialized = (typeof val === 'string') ? val : JSON.stringify(val);
+          localStorage.setItem(k, serialized);
+          restoredCount++;
+        });
+
+        if (restoredCount === 0) {
+          const msg = '복원할 유효한 더치지직 데이터 키가 없습니다.';
+          if (window.app) window.app.showToast(msg, 'warning');
+          return { success: false, error: msg };
+        }
+
+        const refreshedLives = lsGet('cached_lives', { ts: 0, lives: [] });
+        cachedLivesList = Array.isArray(refreshedLives.lives) ? refreshedLives.lives : [];
+        cachedLivesTs = refreshedLives.ts || 0;
+
+        if (window.app) window.app.showToast(`백업 데이터 ${restoredCount}건을 복원했습니다. 화면을 새로고침합니다.`, 'success');
+        setTimeout(() => { window.location.reload(); }, 900);
+        return { success: true, mode: 'full_restore', restoredCount };
+      }
+
+      // Case B: PC bookmarks.json dict or array
+      const pcEntries = extractPcBookmarkEntries(parsed);
+      if (pcEntries.length > 0) {
+        const res = mergeChzzkBookmarksFromEntries(pcEntries);
+        refreshAppBookmarksAfterMerge();
+        if (window.app) {
+          window.app.showToast(`PC 즐겨찾기 ${res.added}개 병합 완료 (중복 ${res.skipped}개 제외, 총 ${res.total}개)`, 'success');
+        }
+        return { success: true, mode: 'pc_bookmarks_merge', ...res };
+      }
+
+      const msg = '유효한 더치지직 백업(schemaVersion: 1) 또는 PC bookmarks.json 형식이 아닙니다.';
+      if (window.app) window.app.showToast(msg, 'error');
+      return { success: false, error: msg };
+    } catch (e) {
+      const msg = 'JSON 백업 파일을 읽지 못했습니다. 파일 형식을 확인해 주세요.';
+      if (window.app) window.app.showToast(msg, 'error');
+      return { success: false, error: msg };
+    }
+  }
+
+  function ensurePcFavoritesImportModal() {
+    let modal = document.getElementById('pcFavoritesImportModal');
+    if (modal) return modal;
+    modal = document.createElement('div');
+    modal.id = 'pcFavoritesImportModal';
+    modal.className = 'modal-overlay';
+    modal.innerHTML = `
+      <div class="modal-content" style="max-width: 520px; width: calc(100% - 24px);">
+        <div class="modal-header">
+          <div class="modal-title" style="display: inline-flex; align-items: center; gap: 7px; font-size: 15px; font-weight: 800;">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+            <span>PC 즐겨찾기 가져오기</span>
+          </div>
+          <button type="button" class="modal-close-btn" id="pcFavModalCloseBtn" aria-label="닫기">&times;</button>
+        </div>
+        <div class="modal-body" style="padding: 16px; display: flex; flex-direction: column; gap: 10px;">
+          <div style="font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+            PC 버전의 <code>bookmarks.json</code> 파일을 선택하거나 내용을 아래에 그대로 붙여넣으세요. 기존 모바일 즐겨찾기는 유지되며 중복 채널은 자동 제외됩니다.
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-sm btn-secondary" id="pcFavPickFileBtn" style="display: inline-flex; align-items: center; gap: 5px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              <span>bookmarks.json 파일 선택</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" id="pcFavPasteBtn" style="display: inline-flex; align-items: center; gap: 5px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+              <span>클립보드 붙여넣기</span>
+            </button>
+          </div>
+          <textarea id="pcFavJsonTextarea" rows="8" placeholder='{"channelId": {"channelId": "...", "channelName": "..."}}' style="width: 100%; box-sizing: border-box; resize: vertical; background: rgba(0,0,0,0.35); border: 1px solid rgba(255,255,255,0.12); border-radius: 8px; padding: 10px; color: #f8fafc; font-family: monospace; font-size: 12px; line-height: 1.4;"></textarea>
+          <input type="file" id="pcFavFileInput" accept=".json,application/json" style="display: none;">
+        </div>
+        <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px; padding: 12px 16px; border-top: 1px solid rgba(255,255,255,0.08);">
+          <button type="button" class="btn btn-sm btn-secondary" id="pcFavCancelBtn">취소</button>
+          <button type="button" class="btn btn-sm btn-primary" id="pcFavSubmitBtn" style="display: inline-flex; align-items: center; gap: 5px;">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            <span>병합 가져오기</span>
+          </button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(modal);
+
+    const closeModal = () => modal.classList.remove('active');
+    const textarea = modal.querySelector('#pcFavJsonTextarea');
+    const fileInput = modal.querySelector('#pcFavFileInput');
+
+    modal.querySelector('#pcFavModalCloseBtn').addEventListener('click', closeModal);
+    modal.querySelector('#pcFavCancelBtn').addEventListener('click', closeModal);
+    modal.addEventListener('click', (ev) => { if (ev.target === modal) closeModal(); });
+
+    modal.querySelector('#pcFavPickFileBtn').addEventListener('click', () => {
+      fileInput.click();
+    });
+    fileInput.addEventListener('change', async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      ev.target.value = '';
+      if (!f) return;
+      try {
+        textarea.value = await f.text();
+      } catch (_) {
+        if (window.app) window.app.showToast('파일을 읽지 못했습니다.', 'error');
+      }
+    });
+
+    modal.querySelector('#pcFavPasteBtn').addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+          const clipText = await navigator.clipboard.readText();
+          if (clipText) {
+            textarea.value = clipText;
+            if (window.app) window.app.showToast('클립보드 내용을 붙여넣었습니다.', 'info');
+            return;
+          }
+        }
+      } catch (_) {}
+      if (window.app) window.app.showToast('입력란을 길게 눌러 직접 붙여넣어 주세요.', 'info');
+      textarea.focus();
+    });
+
+    modal.querySelector('#pcFavSubmitBtn').addEventListener('click', async () => {
+      const res = await importUserDataBackup(textarea.value);
+      if (res && res.success) {
+        textarea.value = '';
+        closeModal();
+      }
+    });
+
+    return modal;
+  }
+
   // 웹버전 전용 DOM 및 프로토타입 패치 (PC 클라이언트에는 전혀 실행되지 않음!)
   function applyWebOnlyEnhancements() {
     if (!window.__IS_STATIC_WEB__) return;
@@ -3408,13 +4462,130 @@
       if (tokenBox && tokenBox.closest('.settings-card, .panel-section')) {
         tokenBox.closest('.settings-card, .panel-section').style.display = 'none';
       }
+
+      // 1-A. PC 전용 [로그인 세션 초기화] 카드 숨김 (H-01)
+      const resetLoginRow = document.getElementById('resetLoginRow');
+      if (resetLoginRow) {
+        resetLoginRow.style.display = 'none';
+      }
+
+      // 1-B. 정적 웹/APK 전용 데이터 JSON 백업/복원 UI 주입 (M-05, SVG 아이콘 전용)
+      const dataMgmtList = document.getElementById('dataManagementList');
+      if (dataMgmtList && !document.getElementById('webBackupRestoreRow')) {
+        const canReadNativeBackup = Boolean(window.AndroidChzzk && typeof window.AndroidChzzk.readLatestBackupFile === 'function');
+        const backupRow = document.createElement('div');
+        backupRow.id = 'webBackupRestoreRow';
+        backupRow.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); flex-wrap: wrap; gap: 10px;';
+        backupRow.innerHTML = `
+          <div style="min-width: 0; flex: 1 1 200px;">
+            <strong style="font-size: 13.5px; color: #38bdf8;">데이터 백업 및 복원 (JSON)</strong>
+            <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">즐겨찾기, 유튜브 재생목록, 시청 기록, 키워드를 백업·복원하거나 PC 즐겨찾기(bookmarks.json)를 병합합니다.</div>
+          </div>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <button type="button" class="btn btn-sm btn-primary" id="webExportBackupBtn" style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              <span>백업 내보내기</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" id="webImportBackupBtn" style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <span>백업 가져오기</span>
+            </button>
+            <button type="button" class="btn btn-sm btn-secondary" id="webImportPcBookmarksBtn" style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+              <span>PC 즐겨찾기 가져오기</span>
+            </button>
+            ${canReadNativeBackup ? `
+            <button type="button" class="btn btn-sm btn-secondary" id="apkLoadLatestBackupBtn" style="display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; border-color: rgba(56,189,248,0.45); color: #bae6fd;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><polyline points="12 11 12 17"/><polyline points="9 14 12 17 15 14"/></svg>
+              <span>backups 폴더에서 최신 파일 불러오기</span>
+            </button>` : ''}
+          </div>
+        `;
+        dataMgmtList.insertBefore(backupRow, dataMgmtList.firstChild);
+
+        const expBtn = document.getElementById('webExportBackupBtn');
+        if (expBtn) expBtn.addEventListener('click', () => exportUserDataBackup());
+
+        const impBtn = document.getElementById('webImportBackupBtn');
+        if (impBtn) {
+          impBtn.addEventListener('click', () => {
+            let inp = document.getElementById('webBackupFileInput');
+            if (!inp) {
+              inp = document.createElement('input');
+              inp.type = 'file';
+              inp.id = 'webBackupFileInput';
+              inp.accept = '.json,application/json';
+              inp.style.display = 'none';
+              inp.onchange = async (ev) => {
+                const file = ev.target.files && ev.target.files[0];
+                ev.target.value = '';
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  await importUserDataBackup(text);
+                } catch (_) {
+                  if (window.app) window.app.showToast('백업 파일을 읽지 못했습니다.', 'error');
+                }
+              };
+              document.body.appendChild(inp);
+            }
+            inp.click();
+          });
+        }
+
+        const pcBmBtn = document.getElementById('webImportPcBookmarksBtn');
+        if (pcBmBtn) {
+          pcBmBtn.addEventListener('click', () => {
+            const modal = ensurePcFavoritesImportModal();
+            modal.classList.add('active');
+          });
+        }
+
+        const latestBtn = document.getElementById('apkLoadLatestBackupBtn');
+        if (latestBtn) {
+          latestBtn.addEventListener('click', async () => {
+            try {
+              const res = JSON.parse(window.AndroidChzzk.readLatestBackupFile() || '{}');
+              if (!res.success || !res.content) {
+                if (window.app) window.app.showToast(res.error || 'backups 폴더에서 JSON 파일을 찾지 못했습니다.', 'warning');
+                return;
+              }
+              if (window.app) window.app.showToast(`파일 불러오는 중: ${res.filename}`, 'info');
+              await importUserDataBackup(res.content);
+            } catch (_) {
+              if (window.app) window.app.showToast('최신 백업 파일 읽기 중 오류가 발생했습니다.', 'error');
+            }
+          });
+        }
+      }
+
+      // 1-C. 프로그램 정보 영역 PC 전용 문구 -> 모바일/APK 런타임 정보로 치환 (H-05)
+      const progInfoEl = document.getElementById('programInfoDetails');
+      if (progInfoEl) {
+        const isApk = Boolean(window.AndroidChzzk);
+        const activeVer = isApk
+          ? String(MOBILE_RELEASE_META.apkVersionName || '1.7.0')
+          : String(MOBILE_RELEASE_META.webVersion || '1.8.2');
+        const label = isApk ? 'Android APK' : 'Web Edition';
+        const engineDesc = isApk
+          ? 'Android WebView + Native Bridge (AndroidChzzk) + HLS.js + Native HLS/fMP4 Recorder'
+          : 'Static Web PWA + Virtual Polyfill + HLS.js + Browser MediaRecorder';
+        const safeActiveVer = String(activeVer).replace(/[&<>"']/g, '');
+        progInfoEl.innerHTML = `
+          <div><strong>앱 이름:</strong> 더치지직 (The Chzzk ${label})</div>
+          <div><strong>현재 버전:</strong> <span id="infoVersionText">v${safeActiveVer} (${label})</span></div>
+          <div><strong>공개 저장소:</strong> <a href="https://github.com/BooDLEi/TheChzzk-WEB" target="_blank" rel="noopener noreferrer" style="color: #38bdf8; text-decoration: underline;">https://github.com/BooDLEi/TheChzzk-WEB</a></div>
+          <div><strong>플랫폼:</strong> 네이버 치지직 &amp; 유튜브 무광고 멀티뷰 통합 스튜디오</div>
+          <div><strong>엔진:</strong> ${engineDesc}</div>
+        `;
+      }
     }
 
-    // 2. 녹화 보관함 상단: 웹버전(폴더 스캔) vs APK(내부저장소 경로 안내) 구분 적용
+    // 2. 녹화 보관함 상단: 웹버전(폴더 스캔) vs APK(내부저장소 경로 안내 + 권한 미허용 시 원클릭 배너)
     const openFolderBtn = document.getElementById('openRecordingsFolderBtn');
     if (openFolderBtn) {
       if (window.AndroidChzzk) {
-        openFolderBtn.title = '저장 위치: 내부저장소/TheChzzk/recordings 및 captures';
+        openFolderBtn.title = '저장 위치: 내부저장소/TheChzzk (recordings / captures / clips / backups)';
         const spanEl = openFolderBtn.querySelector('span');
         if (spanEl) spanEl.textContent = '저장 위치 확인';
       } else {
@@ -3422,6 +4593,48 @@
         const spanEl = openFolderBtn.querySelector('span');
         if (spanEl) spanEl.textContent = '녹화 폴더 지정 / 불러오기';
       }
+    }
+
+    if (window.AndroidChzzk && typeof window.AndroidChzzk.hasAllFilesAccess === 'function') {
+      const syncApkStorageBanner = () => {
+        const container = document.querySelector('#recorder-tab .recorder-container');
+        if (!container) return;
+        let hasPerm = true;
+        try { hasPerm = Boolean(window.AndroidChzzk.hasAllFilesAccess()); } catch (_) { hasPerm = true; }
+        let banner = document.getElementById('apkStoragePermBanner');
+        if (hasPerm) {
+          if (banner) banner.remove();
+          return;
+        }
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.id = 'apkStoragePermBanner';
+          banner.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.35); color: #fde68a; font-size: 12px; line-height: 1.45;';
+          banner.innerHTML = `
+            <div style="display: flex; align-items: center; gap: 8px; flex: 1 1 200px; min-width: 0;">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+              <span><strong>저장소 권한 필요:</strong> 미허용 상태에서는 앱 전용 폴더에 임시 저장됩니다. <code>내부저장소/TheChzzk</code>에 저장하려면 모든 파일 액세스 권한을 허용해 주세요.</span>
+            </div>
+            <button type="button" id="apkOpenPermBtn" class="btn btn-sm btn-primary" style="white-space: nowrap; flex-shrink: 0;">권한 설정 열기</button>
+          `;
+          container.insertBefore(banner, container.firstChild);
+          const permBtn = document.getElementById('apkOpenPermBtn');
+          if (permBtn) {
+            permBtn.addEventListener('click', () => {
+              try {
+                if (typeof window.AndroidChzzk.openAllFilesPermissionSettings === 'function') {
+                  window.AndroidChzzk.openAllFilesPermissionSettings();
+                }
+              } catch (_) {}
+            });
+          }
+        }
+      };
+      syncApkStorageBanner();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') syncApkStorageBanner();
+      });
+      window.addEventListener('focus', syncApkStorageBanner);
     }
 
     // 3. 편집기 상단: 웹버전 전용 [탐색기에서 열기] 버튼 동적 주입
@@ -3513,8 +4726,300 @@
     }
   }
 
+  // ================= APK 전용: 인앱 업데이트 체크 & 설치 (Batch 3, H-05) =================
+  let lastApkUpdateInfo = null;
+  let apkUpdateProgressSubscribed = false;
+
+  function renderApkUpdateProgressUi(payload) {
+    const statusTextEl = document.getElementById('apkUpdateStatusDesc');
+    const progWrap = document.getElementById('apkUpdateProgressWrap');
+    const progBar = document.getElementById('apkUpdateProgressBar');
+    const installBtn = document.getElementById('apkUpdateInstallBtn');
+    const bannerBtn = document.getElementById('apkUpdateBannerInstallBtn');
+    if (!payload) return;
+
+    if (payload.status === 'downloading') {
+      const pct = Math.max(0, Math.min(100, Number(payload.progress) || 0));
+      if (progWrap) progWrap.style.display = 'block';
+      if (progBar) progBar.style.width = `${pct}%`;
+      if (statusTextEl) statusTextEl.textContent = `APK 업데이트 다운로드 중... (${pct}%)`;
+      if (installBtn) { installBtn.disabled = true; installBtn.textContent = `다운로드 중 ${pct}%`; }
+      if (bannerBtn) { bannerBtn.disabled = true; bannerBtn.textContent = `${pct}%`; }
+    } else if (payload.status === 'ready') {
+      if (progWrap) progWrap.style.display = 'block';
+      if (progBar) progBar.style.width = '100%';
+      if (statusTextEl) statusTextEl.textContent = '다운로드 완료. 시스템 설치 화면을 열었습니다.';
+      if (installBtn) { installBtn.disabled = false; installBtn.textContent = '업데이트 설치'; }
+      if (bannerBtn) { bannerBtn.disabled = false; bannerBtn.textContent = '업데이트 설치'; }
+    } else if (payload.status === 'permission_required') {
+      if (progWrap) progWrap.style.display = 'none';
+      const msg = payload.error || '알 수 없는 앱 설치 권한을 허용한 뒤 다시 시도해 주세요.';
+      if (statusTextEl) statusTextEl.textContent = msg;
+      if (window.app) window.app.showToast(msg, 'warning');
+      if (installBtn) { installBtn.disabled = false; installBtn.textContent = '업데이트 설치'; }
+      if (bannerBtn) { bannerBtn.disabled = false; bannerBtn.textContent = '업데이트 설치'; }
+    } else if (payload.status === 'error') {
+      if (progWrap) progWrap.style.display = 'none';
+      const msg = payload.error || '업데이트 다운로드에 실패했습니다.';
+      if (statusTextEl) statusTextEl.textContent = msg;
+      if (window.app) window.app.showToast(msg, 'error');
+      if (installBtn) { installBtn.disabled = false; installBtn.textContent = '업데이트 설치'; }
+      if (bannerBtn) { bannerBtn.disabled = false; bannerBtn.textContent = '업데이트 설치'; }
+    }
+  }
+
+  function installAndroidAppUpdate(apkUrl) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.downloadAndInstallApkAsync !== 'function') {
+      if (window.app) window.app.showToast('이 환경에서는 APK 인앱 설치를 지원하지 않습니다.', 'info');
+      return;
+    }
+    const targetUrl = apkUrl || (lastApkUpdateInfo && lastApkUpdateInfo.apkUrl) || 'https://github.com/BooDLEi/TheChzzk-WEB/releases/latest/download/TheChzzk.apk';
+    if (!apkUpdateProgressSubscribed && typeof window.addAndroidEventListener === 'function') {
+      apkUpdateProgressSubscribed = true;
+      window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'UPDATE_DOWNLOAD_PROGRESS') {
+          renderApkUpdateProgressUi(evt.payload);
+        }
+      });
+    }
+    const reqId = 'upd_dl_' + Date.now();
+    try {
+      window.AndroidChzzk.downloadAndInstallApkAsync(reqId, targetUrl);
+    } catch (_) {
+      if (window.app) window.app.showToast('업데이트 다운로드 시작에 실패했습니다.', 'error');
+    }
+  }
+
+  function renderHomeApkUpdateBanner(info) {
+    const exploreContent = document.getElementById('exploreContent');
+    let banner = document.getElementById('apkUpdateBanner');
+    if (!info || !info.hasUpdate) {
+      if (banner) banner.remove();
+      return;
+    }
+    if (!exploreContent) return;
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'apkUpdateBanner';
+      banner.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin-bottom: 10px; border-radius: 8px; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.38); color: #e0f2fe; font-size: 12.5px;';
+      exploreContent.insertBefore(banner, exploreContent.firstChild);
+    }
+    const safeCur = sanitizeText(info.currentVersion || '');
+    const safeLatest = sanitizeText(info.latestVersion || '');
+    banner.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 180px;">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink: 0;"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span style="line-height: 1.35;"><strong>새 APK 업데이트</strong> v${safeCur} -&gt; v${safeLatest}</span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+        <button type="button" id="apkUpdateBannerInstallBtn" class="btn btn-sm btn-primary" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px;">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>업데이트 설치</span>
+        </button>
+        <button type="button" id="apkUpdateBannerCloseBtn" class="btn btn-sm btn-secondary" aria-label="배너 닫기" style="padding: 4px 8px;">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+    `;
+    const installBtn = document.getElementById('apkUpdateBannerInstallBtn');
+    if (installBtn) installBtn.addEventListener('click', () => installAndroidAppUpdate(info.apkUrl));
+    const closeBtn = document.getElementById('apkUpdateBannerCloseBtn');
+    if (closeBtn) closeBtn.addEventListener('click', () => banner.remove());
+  }
+
+  function renderSettingsApkUpdateUi(info) {
+    const titleEl = document.getElementById('apkUpdateStatusTitle');
+    const descEl = document.getElementById('apkUpdateStatusDesc');
+    const verBadge = document.getElementById('apkUpdateCurrentBadge');
+    const installBtn = document.getElementById('apkUpdateInstallBtn');
+    if (!info) return;
+    if (verBadge && info.currentVersion) verBadge.textContent = `v${info.currentVersion}`;
+    if (!titleEl || !descEl) return;
+
+    if (!info.success) {
+      titleEl.textContent = '업데이트 확인 실패';
+      descEl.textContent = info.error || '네트워크 상태를 확인한 뒤 다시 시도해 주세요.';
+      if (installBtn) installBtn.style.display = 'none';
+      return;
+    }
+    if (info.hasUpdate) {
+      titleEl.textContent = `새 버전 v${info.latestVersion} 사용 가능`;
+      descEl.textContent = `현재 버전 v${info.currentVersion}${info.cached ? ' (캐시됨)' : ''}. 버튼을 누르면 APK를 다운로드하고 설치 화면을 엽니다.`;
+      if (installBtn) {
+        installBtn.style.display = 'inline-flex';
+        installBtn.onclick = () => installAndroidAppUpdate(info.apkUrl);
+      }
+    } else {
+      titleEl.textContent = '최신 버전입니다';
+      descEl.textContent = `현재 버전 v${info.currentVersion} (최신 릴리즈 v${info.latestVersion}${info.cached ? ', 캐시됨' : ''}).`;
+      if (installBtn) installBtn.style.display = 'none';
+    }
+  }
+
+  function checkAndroidAppUpdate(force = false) {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.checkAppUpdateAsync !== 'function') {
+      return Promise.resolve({ success: false, hasUpdate: false, unsupported: true });
+    }
+    const titleEl = document.getElementById('apkUpdateStatusTitle');
+    const descEl = document.getElementById('apkUpdateStatusDesc');
+    if (force && titleEl && descEl) {
+      titleEl.textContent = '업데이트 확인 중...';
+      descEl.textContent = 'GitHub Releases에서 최신 APK 버전을 조회하고 있습니다.';
+    }
+    return new Promise((resolve) => {
+      const reqId = 'upd_chk_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+      let settled = false;
+      const done = (payload) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsub();
+        lastApkUpdateInfo = payload || { success: false, hasUpdate: false };
+        renderSettingsApkUpdateUi(lastApkUpdateInfo);
+        renderHomeApkUpdateBanner(lastApkUpdateInfo);
+        if (force && window.app) {
+          if (lastApkUpdateInfo.hasUpdate) {
+            window.app.showToast(`새 APK 버전 v${lastApkUpdateInfo.latestVersion}이 있습니다.`, 'info');
+          } else if (lastApkUpdateInfo.success) {
+            window.app.showToast(`최신 버전(v${lastApkUpdateInfo.currentVersion})을 사용 중입니다.`, 'success');
+          } else {
+            window.app.showToast(lastApkUpdateInfo.error || '업데이트 확인에 실패했습니다.', 'warning');
+          }
+        }
+        resolve(lastApkUpdateInfo);
+      };
+      const unsub = window.addAndroidEventListener((evt) => {
+        if (evt && evt.type === 'UPDATE_CHECK_DONE' && evt.reqId === reqId) {
+          done(evt.payload);
+        }
+      });
+      const timer = setTimeout(() => done({ success: false, hasUpdate: false, error: '업데이트 확인 시간이 초과되었습니다.' }), 15000);
+      try {
+        window.AndroidChzzk.checkAppUpdateAsync(reqId, Boolean(force));
+      } catch (_) {
+        done({ success: false, hasUpdate: false, error: '업데이트 브릿지 호출 오류' });
+      }
+    });
+  }
+
+  function injectApkUpdateSettingsCard() {
+    if (!window.AndroidChzzk || typeof window.AndroidChzzk.checkAppUpdateAsync !== 'function') return;
+    if (document.getElementById('apkUpdateSettingsCard')) return;
+    const settingsTab = document.getElementById('settings-tab');
+    const progInfoEl = document.getElementById('programInfoDetails');
+    const anchor = progInfoEl ? progInfoEl.closest('.panel-section') : (settingsTab ? settingsTab.lastElementChild : null);
+    if (!anchor || !anchor.parentElement) return;
+
+    const currentVer = String(MOBILE_RELEASE_META.apkVersionName || '1.7.0').replace(/[&<>"']/g, '');
+    const card = document.createElement('div');
+    card.id = 'apkUpdateSettingsCard';
+    card.className = 'panel-section';
+    card.innerHTML = `
+      <div class="section-title" style="margin-bottom: 12px; color: #38bdf8; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>Android 앱 업데이트</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span id="apkUpdateCurrentBadge" style="font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">v${currentVer}</span>
+          <button type="button" id="apkManualCheckUpdateBtn" class="btn btn-sm btn-secondary" style="display: inline-flex; align-items: center; gap: 5px;">
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <span>업데이트 수동 확인</span>
+          </button>
+        </div>
+      </div>
+      <div style="background: #121620; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+        <div style="flex: 1 1 200px; min-width: 0;">
+          <div id="apkUpdateStatusTitle" style="font-size: 13.5px; font-weight: 800; color: #fff;">업데이트 확인 대기</div>
+          <div id="apkUpdateStatusDesc" style="font-size: 12px; color: var(--text-muted); margin-top: 3px; line-height: 1.45;">[업데이트 수동 확인] 버튼을 눌러 최신 공개 APK 릴리즈를 확인하세요.</div>
+          <div id="apkUpdateProgressWrap" style="display: none; margin-top: 8px; width: 100%; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.1); overflow: hidden;">
+            <div id="apkUpdateProgressBar" style="width: 0%; height: 100%; background: #38bdf8; transition: width 0.2s ease;"></div>
+          </div>
+        </div>
+        <button type="button" id="apkUpdateInstallBtn" class="btn btn-sm btn-primary" style="display: none; align-items: center; gap: 5px; white-space: nowrap;">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span>업데이트 설치</span>
+        </button>
+      </div>
+    `;
+    anchor.parentElement.insertBefore(card, anchor);
+    const manualBtn = document.getElementById('apkManualCheckUpdateBtn');
+    if (manualBtn) manualBtn.addEventListener('click', () => checkAndroidAppUpdate(true));
+    if (lastApkUpdateInfo) renderSettingsApkUpdateUi(lastApkUpdateInfo);
+  }
+
+  const ANDROID_PIP_MODE_KEY = 'thechzzk_android_pip_mode';
+
+  function getSavedAndroidPipMode() {
+    try {
+      return localStorage.getItem(ANDROID_PIP_MODE_KEY) === 'single' ? 'single' : 'multi';
+    } catch (_) {
+      return 'multi';
+    }
+  }
+
+  function injectApkPipSettingsCard() {
+    if (!window.AndroidChzzk) return;
+    if (document.getElementById('apkPipSettingsCard')) return;
+    const settingsTab = document.getElementById('settings-tab');
+    const updateCard = document.getElementById('apkUpdateSettingsCard');
+    const progInfoEl = document.getElementById('programInfoDetails');
+    const anchor = updateCard || (progInfoEl ? progInfoEl.closest('.panel-section') : (settingsTab ? settingsTab.lastElementChild : null));
+    if (!anchor || !anchor.parentElement) return;
+
+    const currentMode = getSavedAndroidPipMode();
+    const card = document.createElement('div');
+    card.id = 'apkPipSettingsCard';
+    card.className = 'panel-section';
+    card.innerHTML = `
+      <div class="section-title" style="margin-bottom: 12px; color: #00ffa3; display: flex; align-items: center; gap: 8px;">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#00ffa3" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="11" y="11" width="9" height="7" rx="1" fill="#00ffa3" fill-opacity="0.25"/></svg>
+        <span>PiP 화면 표시 방식</span>
+      </div>
+      <div style="background: #121620; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px; display: flex; flex-direction: column; gap: 10px;">
+        <div class="apk-pip-seg-group" role="group" aria-label="PiP 화면 표시 방식">
+          <button type="button" class="apk-pip-seg-btn ${currentMode === 'multi' ? 'active' : ''}" data-pip-mode="multi" aria-pressed="${currentMode === 'multi' ? 'true' : 'false'}">멀티뷰 그대로</button>
+          <button type="button" class="apk-pip-seg-btn ${currentMode === 'single' ? 'active' : ''}" data-pip-mode="single" aria-pressed="${currentMode === 'single' ? 'true' : 'false'}">메인 1슬롯만</button>
+        </div>
+        <div style="font-size: 12px; color: var(--text-muted); line-height: 1.45;">멀티뷰 그대로: 현재 분할 화면 그대로 PiP 표시 / 메인 1슬롯만: 소리 켜진 메인 방송 1개만 확대 표시</div>
+      </div>
+    `;
+    anchor.parentElement.insertBefore(card, anchor);
+
+    const buttons = card.querySelectorAll('.apk-pip-seg-btn');
+    buttons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.pipMode === 'single' ? 'single' : 'multi';
+        try { localStorage.setItem(ANDROID_PIP_MODE_KEY, mode); } catch (_) {}
+        buttons.forEach((b) => {
+          const isAct = b.dataset.pipMode === mode;
+          b.classList.toggle('active', isAct);
+          b.setAttribute('aria-pressed', isAct ? 'true' : 'false');
+        });
+        if (window.multiview && typeof window.multiview.setAndroidPipMode === 'function') {
+          window.multiview.setAndroidPipMode(mode);
+        }
+        if (window.app && typeof window.app.showToast === 'function') {
+          window.app.showToast(
+            mode === 'multi'
+              ? 'PiP 표시 방식: 멀티뷰 그대로'
+              : 'PiP 표시 방식: 메인 1슬롯만',
+            'info'
+          );
+        }
+      });
+    });
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
-    setTimeout(applyWebOnlyEnhancements, 200);
+    setTimeout(() => {
+      applyWebOnlyEnhancements();
+      injectApkUpdateSettingsCard();
+      injectApkPipSettingsCard();
+    }, 200);
+    if (window.AndroidChzzk && typeof window.AndroidChzzk.checkAppUpdateAsync === 'function') {
+      setTimeout(() => { checkAndroidAppUpdate(false); }, 3000);
+    }
   });
 
   // Override window.fetch cleanly (PC 클라이언트 실행 시 절대 웹 폴리필로 강제 전환하지 않음)
@@ -3532,6 +5037,14 @@
     generateYoutubeEmbedHtml,
     isStaticWeb: () => window.__IS_STATIC_WEB__,
     getWebRecordings: () => webCompletedRecordings,
-    pickWebRecordingFolder
+    pickWebRecordingFolder,
+    exportUserDataBackup,
+    importUserDataBackup,
+    listAndroidMediaAsync,
+    cutAndroidMp4Async,
+    androidFetchEx,
+    checkAndroidAppUpdate,
+    installAndroidAppUpdate,
+    getReleaseMeta: () => ({ ...MOBILE_RELEASE_META })
   };
 })();

@@ -2880,6 +2880,11 @@ class ChzzkApp {
       if (data.success) {
         if (target === 'data') {
           this.showToast('북마크, 시청 기록 및 키워드가 초기화되었습니다.', 'success');
+          if (typeof this.fetchBookmarks === 'function') this.fetchBookmarks();
+          if (typeof this.filterAndRenderLives === 'function') this.filterAndRenderLives();
+          if (this.homeBookmarkFilterActive && typeof this.renderMobileHomeBookmarks === 'function') {
+            this.renderMobileHomeBookmarks();
+          }
           if (window.bookmarksUI) window.bookmarksUI.loadBookmarks();
           if (window.youtubeUI) {
             window.youtubeUI.loadKeywords();
@@ -2896,8 +2901,13 @@ class ChzzkApp {
           if (this.followingLivesSection) this.followingLivesSection.style.display = 'none';
           this.checkLoginStatus();
         } else if (target === 'media') {
-          this.showToast(`녹화 및 클립 파일(${data.results.media || 0}개)이 모두 정리되었습니다.`, 'success');
-          if (window.recorderUI) window.recorderUI.loadRecordings();
+          const mediaDeleted = (data.results && data.results.media) || 0;
+          this.showToast(`녹화 및 클립 파일(${mediaDeleted}개)이 모두 정리되었습니다.`, 'success');
+          if (window.recorderUI) window.recorderUI.loadData();
+          if (window.editorUI) {
+            if (typeof window.editorUI.loadSources === 'function') window.editorUI.loadSources();
+            if (typeof window.editorUI.loadClipsList === 'function') window.editorUI.loadClipsList();
+          }
         } else if (target === 'factory') {
           this.showToast('프로그램이 최초 상태로 완전히 초기화되었습니다. 새로고침합니다.', 'success');
           setTimeout(() => {
@@ -2983,13 +2993,20 @@ class ChzzkApp {
       const res = await fetch('/api/system/version');
       const data = await res.json();
       if (data.success) {
-        const verStr = `v${data.version}${data.commitSha ? ` (${data.commitShort})` : ''}`;
         const badgeEl = document.getElementById('updateCurrentVerBadge');
         const infoEl = document.getElementById('infoVersionText');
         const repoInput = document.getElementById('updateRepoUrlInput');
-        if (badgeEl) badgeEl.textContent = verStr;
-        if (infoEl) infoEl.textContent = `${verStr} (최근 업데이트: ${data.updatedAt || '-'})`;
-        if (repoInput && data.repoUrl) repoInput.value = data.repoUrl;
+        if (window.__IS_STATIC_WEB__ && data.webMode) {
+          const label = data.platform === 'android_apk' ? 'Android APK' : 'Web Edition';
+          const shortVer = `v${data.version}`;
+          if (badgeEl) badgeEl.textContent = shortVer;
+          if (infoEl) infoEl.textContent = `${shortVer} (${label})`;
+        } else {
+          const verStr = `v${data.version}${data.commitSha ? ` (${data.commitShort})` : ''}`;
+          if (badgeEl) badgeEl.textContent = verStr;
+          if (infoEl) infoEl.textContent = `${verStr} (최근 업데이트: ${data.updatedAt || '-'})`;
+          if (repoInput && data.repoUrl) repoInput.value = data.repoUrl;
+        }
       }
     } catch (e) {}
   }
@@ -3139,6 +3156,176 @@ class ChzzkApp {
         applyBtn.textContent = '지금 업데이트 및 재시작';
       }
     }
+  }
+
+  // ================= Android Hardware Back SPA Navigation =================
+  handleHardwareBack() {
+    // 1. Open in-slot quick menu / modals / bottom sheets / shortform drawers / popovers / dropdowns
+    if (document.querySelector('.mv-slot-quick-menu, .mv-slot-quick-modal-backdrop')) {
+      if (window.multiview && typeof window.multiview.closeMobileSlotQuickMenu === 'function') {
+        window.multiview.closeMobileSlotQuickMenu();
+      } else {
+        document.querySelectorAll('.mv-slot-quick-menu, .mv-slot-quick-modal-backdrop').forEach(el => el.remove());
+      }
+      return true;
+    }
+
+    const pcFavModal = document.getElementById('pcFavoritesImportModal');
+    if (pcFavModal && pcFavModal.classList.contains('active')) {
+      pcFavModal.classList.remove('active');
+      return true;
+    }
+
+    const homeFilterSheet = document.getElementById('mobileHomeFilterSheet');
+    if (homeFilterSheet && homeFilterSheet.classList.contains('open')) {
+      this.closeMobileHomeFilterSheet();
+      return true;
+    }
+
+    const mvSheetOpen = ['mvMobilePresetSheet', 'mvMobileAudioSheet', 'mvMobileSlotActionSheet'].some(id => {
+      const el = document.getElementById(id);
+      return el && el.classList.contains('open');
+    });
+    if (mvSheetOpen && window.multiview && typeof window.multiview.closeMobileSheets === 'function') {
+      window.multiview.closeMobileSheets();
+      return true;
+    }
+
+    const sfComments = document.querySelector('.sf-comments-panel.open');
+    if (sfComments) {
+      const closeBtn = sfComments.querySelector('.sf-comments-close');
+      if (closeBtn) closeBtn.click();
+      else sfComments.classList.remove('open');
+      return true;
+    }
+
+    const sfMore = document.querySelector('.sf-more-sheet.open');
+    if (sfMore) {
+      const players = [
+        window.clipsUI && window.clipsUI.mobilePlayer,
+        window.youtubeUI && window.youtubeUI.shortsPlayer
+      ];
+      let closed = false;
+      players.forEach(p => {
+        if (p && typeof p.closeMoreMenu === 'function') {
+          try { p.closeMoreMenu(); closed = true; } catch (_) {}
+        }
+      });
+      if (!closed) sfMore.classList.remove('open');
+      return true;
+    }
+
+    const sfTopDrawer = document.querySelector('.sf-top-drawer.open');
+    if (sfTopDrawer) {
+      const players = [
+        window.clipsUI && window.clipsUI.mobilePlayer,
+        window.youtubeUI && window.youtubeUI.shortsPlayer
+      ];
+      let closed = false;
+      players.forEach(p => {
+        if (p && typeof p.setTopDrawerOpen === 'function') {
+          try { p.setTopDrawerOpen(false); closed = true; } catch (_) {}
+        }
+      });
+      if (!closed) sfTopDrawer.classList.remove('open');
+      return true;
+    }
+
+    const recPopup = document.getElementById('headerRecordingPopup');
+    if (recPopup && recPopup.style.display && recPopup.style.display !== 'none') {
+      if (window.recorderUI && typeof window.recorderUI.closeHeaderPopup === 'function') {
+        window.recorderUI.closeHeaderPopup();
+      } else {
+        recPopup.style.display = 'none';
+      }
+      return true;
+    }
+
+    const presetMenu = document.getElementById('mvLayoutPresetMenu');
+    const mixerPopover = document.getElementById('mvAudioMixerPopover');
+    if ((presetMenu && presetMenu.style.display === 'block') || (mixerPopover && mixerPopover.style.display === 'block')) {
+      if (window.multiview && typeof window.multiview.closeToolbarPopovers === 'function') {
+        window.multiview.closeToolbarPopovers();
+      } else {
+        if (presetMenu) presetMenu.style.display = 'none';
+        if (mixerPopover) mixerPopover.style.display = 'none';
+      }
+      return true;
+    }
+
+    const activeModal = document.querySelector('.modal-overlay.active');
+    if (activeModal) {
+      const mid = activeModal.id || '';
+      if (mid === 'clipPlayerModal' && window.clipsUI && typeof window.clipsUI.closeModal === 'function') {
+        window.clipsUI.closeModal();
+      } else if (mid === 'vodPlayerModal' && window.channelUI && typeof window.channelUI.closeVodModal === 'function') {
+        window.channelUI.closeVodModal();
+      } else if (mid === 'recordPreviewModal' && window.recorderUI && typeof window.recorderUI.closePreviewModal === 'function') {
+        window.recorderUI.closePreviewModal();
+      } else if (mid === 'capturePreviewModal' && window.recorderUI && typeof window.recorderUI.closeCaptureModal === 'function') {
+        window.recorderUI.closeCaptureModal();
+      } else if (mid === 'renameFileModal' && window.recorderUI && typeof window.recorderUI.closeRenameModal === 'function') {
+        window.recorderUI.closeRenameModal();
+      } else {
+        activeModal.classList.remove('active');
+      }
+      return true;
+    }
+
+    // 2. Multiview fullscreen / touch lock / menu hidden
+    if (document.fullscreenElement) {
+      try { document.exitFullscreen().catch(() => {}); } catch (_) {}
+      return true;
+    }
+    if (window.multiview && window.multiview.mobileTouchLocked && typeof window.multiview.setMobileTouchLock === 'function') {
+      window.multiview.setMobileTouchLock(false);
+      return true;
+    }
+    if (document.documentElement.classList.contains('mv-menu-hidden')) {
+      if (window.multiview && typeof window.multiview.setMobileMenuHidden === 'function') {
+        window.multiview.setMobileMenuHidden(false);
+      } else {
+        document.documentElement.classList.remove('mv-menu-hidden');
+      }
+      return true;
+    }
+
+    // 3. Channel detail views
+    if (this.currentTab === 'channel' && window.channelUI && typeof window.channelUI.goBack === 'function') {
+      window.channelUI.goBack();
+      return true;
+    }
+    const ytChannelView = document.getElementById('ytChannelViewSection');
+    if (this.currentTab === 'youtube' && ytChannelView && ytChannelView.style.display && ytChannelView.style.display !== 'none') {
+      if (window.youtubeUI && typeof window.youtubeUI.closeChannelView === 'function') {
+        window.youtubeUI.closeChannelView();
+      } else {
+        ytChannelView.style.display = 'none';
+      }
+      return true;
+    }
+
+    // 4. Non-explore tab or active home bookmark filter -> return to Home
+    if (this.currentTab === 'explore' && this.homeBookmarkFilterActive) {
+      this.homeBookmarkFilterActive = false;
+      if (this.mobileHomeBookmarkFilterBtn) {
+        this.mobileHomeBookmarkFilterBtn.classList.remove('active');
+      }
+      this.renderCategoryChips();
+      this.renderMobileHomeBookmarks();
+      this.filterAndRenderLives();
+      return true;
+    }
+    if (this.currentTab !== 'explore') {
+      this.switchTab('explore');
+      return true;
+    }
+
+    // 5. Nothing left to handle -> delegate to native double-back exit
+    if (window.AndroidChzzk && typeof window.AndroidChzzk.onBackUnhandled === 'function') {
+      window.AndroidChzzk.onBackUnhandled();
+    }
+    return false;
   }
 
   // ================= Toast =================

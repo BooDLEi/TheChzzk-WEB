@@ -33,8 +33,107 @@ class VideoEditorUI {
   init() {
     this.video = document.getElementById('editorVideo');
     this.bindEvents();
+    this.applyPlatformEditorConstraints();
     this.loadSources();
     this.loadClipsList();
+  }
+
+  applyPlatformEditorConstraints() {
+    if (!window.__IS_STATIC_WEB__) return;
+    const isApk = Boolean(window.AndroidChzzk);
+    const subList = document.getElementById('editorSubtitlesList');
+    const addSubBtn = document.getElementById('addSubtitleBtn');
+    const accurateRadio = document.getElementById('cutModeAccurate');
+
+    if (isApk) {
+      if (addSubBtn) {
+        addSubBtn.disabled = true;
+        addSubBtn.style.opacity = '0.45';
+        addSubBtn.style.cursor = 'not-allowed';
+      }
+      if (accurateRadio) {
+        accurateRadio.disabled = true;
+        const lbl = accurateRadio.closest('label');
+        if (lbl) lbl.style.opacity = '0.5';
+      }
+      if (subList && !document.getElementById('apkEditorSubNotice')) {
+        subList.innerHTML = `
+          <div id="apkEditorSubNotice" style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #fcd34d; background: rgba(251,191,36,0.09); border: 1px solid rgba(251,191,36,0.28); border-radius: 6px; padding: 10px;">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+            <span>Android 고속 무손실 컷편집(단일/다중 Keep·Cut Out)에서는 자막 합성이 지원되지 않습니다.</span>
+          </div>
+        `;
+      }
+    } else {
+      const addSegBtn = document.getElementById('addSegmentBtn');
+      const modeCutOut = document.getElementById('modeCutOut');
+      [addSegBtn, modeCutOut, addSubBtn, accurateRadio].forEach((el) => {
+        if (!el) return;
+        el.disabled = true;
+        const target = el.tagName === 'INPUT' ? el.closest('label') : el;
+        if (target) {
+          target.style.opacity = '0.45';
+          target.style.cursor = 'not-allowed';
+        }
+      });
+      const editorMain = document.querySelector('#editor-tab .editor-main');
+      if (editorMain && !document.getElementById('webEditorLimitBanner')) {
+        const notice = document.createElement('div');
+        notice.id = 'webEditorLimitBanner';
+        notice.style.cssText = 'display: flex; align-items: center; gap: 8px; padding: 8px 12px; margin-bottom: 10px; border-radius: 6px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.28); color: #bae6fd; font-size: 12px; line-height: 1.45;';
+        notice.innerHTML = `
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex-shrink: 0;"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+          <span>웹 브라우저 편집은 실시간 MediaRecorder 방식으로 동작하며 <strong>단일 구간(Keep)</strong>만 지원합니다. 다중 컷·Cut Out·고속 무손실 저장은 Android APK 또는 PC 버전을 이용해 주세요.</span>
+        `;
+        editorMain.insertBefore(notice, editorMain.firstChild);
+      }
+    }
+  }
+
+  computeKeepSegments(segments, mode, duration) {
+    const valid = (Array.isArray(segments) ? segments : [])
+      .map(s => ({
+        startSec: Math.max(0, Number(s.start != null ? s.start : s.startSec) || 0),
+        endSec: Math.max(0, Number(s.end != null ? s.end : s.endSec) || 0)
+      }))
+      .filter(s => s.endSec > s.startSec)
+      .sort((a, b) => a.startSec - b.startSec);
+
+    const merged = [];
+    for (const s of valid) {
+      if (merged.length === 0) {
+        merged.push({ ...s });
+      } else {
+        const last = merged[merged.length - 1];
+        if (s.startSec <= last.endSec) {
+          last.endSec = Math.max(last.endSec, s.endSec);
+        } else {
+          merged.push({ ...s });
+        }
+      }
+    }
+
+    if (mode !== 'cut_out') {
+      return merged;
+    }
+
+    const totalDur = Math.max(0, Number(duration) || 0);
+    if (totalDur <= 0) return [];
+
+    const keep = [];
+    let cursor = 0;
+    for (const cut of merged) {
+      const cs = Math.max(0, Math.min(totalDur, cut.startSec));
+      const ce = Math.max(0, Math.min(totalDur, cut.endSec));
+      if (cs > cursor + 0.05) {
+        keep.push({ startSec: Number(cursor.toFixed(3)), endSec: Number(cs.toFixed(3)) });
+      }
+      cursor = Math.max(cursor, ce);
+    }
+    if (totalDur > cursor + 0.05) {
+      keep.push({ startSec: Number(cursor.toFixed(3)), endSec: Number(totalDur.toFixed(3)) });
+    }
+    return keep;
   }
 
   bindEvents() {
@@ -346,7 +445,7 @@ class VideoEditorUI {
       if (recs.length > 0) {
         html += '<optgroup label="녹화된 영상">';
         recs.forEach(r => {
-          html += `<option value="${r.path}">[녹화] ${r.name}</option>`;
+          html += `<option value="${escapeEditorHtml(r.path)}">[녹화] ${escapeEditorHtml(r.name)}</option>`;
         });
         html += '</optgroup>';
       }
@@ -354,7 +453,7 @@ class VideoEditorUI {
       if (clips.length > 0) {
         html += '<optgroup label="다운로드 / 생성된 클립">';
         clips.forEach(c => {
-          html += `<option value="${c.path}">[클립] ${c.name}</option>`;
+          html += `<option value="${escapeEditorHtml(c.path)}">[클립] ${escapeEditorHtml(c.name)}</option>`;
         });
         html += '</optgroup>';
       }
@@ -367,12 +466,31 @@ class VideoEditorUI {
     }
   }
 
-  selectSourceByPath(filePath) {
+  async selectSourceByPath(filePath) {
     const select = document.getElementById('editorSourceSelect');
     if (select) {
-      select.value = filePath;
-      this.loadVideo(filePath);
+      let hasOption = Array.from(select.options || []).some(opt => opt.value === filePath);
+      if (!hasOption) {
+        await this.loadSources();
+        hasOption = Array.from(select.options || []).some(opt => opt.value === filePath);
+      }
+      if (hasOption) {
+        select.value = filePath;
+      }
     }
+    this.loadVideo(filePath);
+  }
+
+  selectSourceByEncodedPath(encodedPath) {
+    try {
+      this.selectSourceByPath(decodeURIComponent(encodedPath));
+    } catch (_) {}
+  }
+
+  deleteClipEncoded(encodedPath) {
+    try {
+      this.deleteClip(decodeURIComponent(encodedPath));
+    } catch (_) {}
   }
 
   handleLocalFileUpload(event) {
@@ -489,6 +607,45 @@ class VideoEditorUI {
     if (exportBtn) {
       exportBtn.disabled = true;
       exportBtn.textContent = '자르는 중... (잠시만 기다려주세요)';
+    }
+
+    // Android APK Native Lossless MP4 Multi-Cut (C-03)
+    if (window.AndroidChzzk && window.webBackendPolyfill && typeof window.webBackendPolyfill.cutAndroidMp4Async === 'function') {
+      const keepSegments = this.computeKeepSegments(segmentsToCut, this.cutMode, this.duration);
+      if (keepSegments.length === 0) {
+        if (window.app) window.app.showToast('유지할 편집 구간이 남아 있지 않습니다.', 'error');
+        if (exportBtn) {
+          exportBtn.disabled = false;
+          exportBtn.textContent = '클립 자르기 / 내보내기 (Export)';
+        }
+        return;
+      }
+      if (this.subtitles.length > 0 && window.app) {
+        window.app.showToast('Android 무손실 컷편집에서는 자막이 제외됩니다.', 'info');
+      }
+      if (window.app) window.app.showToast(`네이티브 고속 무손실 컷편집 시작 (${keepSegments.length}개 구간)...`, 'info');
+      try {
+        const res = await window.webBackendPolyfill.cutAndroidMp4Async(this.currentPath, keepSegments, outputName);
+        if (res && res.success) {
+          const sizeMb = ((res.size || 0) / (1024 * 1024)).toFixed(1);
+          if (window.app) window.app.showToast(`'${res.filename}' 클립 저장 완료 (${sizeMb} MB)`, 'success');
+          this.loadClipsList();
+          this.loadSources();
+          if (window.recorderUI && typeof window.recorderUI.loadData === 'function') {
+            window.recorderUI.loadData();
+          }
+        } else {
+          if (window.app) window.app.showToast((res && res.error) || '네이티브 컷편집 실패', 'error');
+        }
+      } catch (err) {
+        if (window.app) window.app.showToast('네이티브 컷편집 오류', 'error');
+      } finally {
+        if (exportBtn) {
+          exportBtn.disabled = false;
+          exportBtn.textContent = '클립 자르기 / 내보내기 (Export)';
+        }
+      }
+      return;
     }
 
     // Web Browser / Blob Local File Direct Cut & Download
@@ -639,18 +796,20 @@ class VideoEditorUI {
       const sizeMb = (c.size / (1024 * 1024)).toFixed(1);
       const isWebH264 = c.name.includes('_web_h264');
       const webBadge = isWebH264 ? '<span style="background: rgba(0,255,163,0.18); color: var(--accent-color); font-size: 10px; font-weight: 800; padding: 1px 4px; border-radius: 3px; margin-left: 4px;">웹 호환</span>' : '';
+      const escName = escapeEditorHtml(c.name);
+      const encPath = encodeURIComponent(c.path || '');
       return `
         <div style="background: var(--bg-card); padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; gap: 8px;">
           <div style="min-width: 0; flex: 1;">
-            <div style="font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff;" title="${c.name}">
-              ${c.name} ${webBadge}
+            <div style="font-size: 12px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #fff;" title="${escName}">
+              ${escName} ${webBadge}
             </div>
             <div style="font-size: 11px; color: var(--text-muted);">${sizeMb} MB</div>
           </div>
           <div style="display: flex; gap: 4px; flex-shrink: 0;">
-            <button class="btn btn-sm" onclick="window.editorUI.selectSourceByPath('${c.path.replace(/\\/g, '\\\\')}')">불러오기</button>
-            <button class="btn btn-sm" style="background: rgba(59, 130, 246, 0.2); border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" onclick="window.editorUI.encodeWeb('${c.path.replace(/\\/g, '\\\\')}')" title="디스코드/웹용 H.264 MP4로 인코딩">웹용 변환</button>
-            <button class="btn btn-sm btn-danger" onclick="window.editorUI.deleteClip('${c.path.replace(/\\/g, '\\\\')}')">삭제</button>
+            <button class="btn btn-sm" onclick="window.editorUI.selectSourceByEncodedPath('${encPath}')">불러오기</button>
+            ${window.__IS_STATIC_WEB__ ? '' : `<button class="btn btn-sm" style="background: rgba(59, 130, 246, 0.2); border-color: rgba(59, 130, 246, 0.4); color: #93c5fd;" onclick="window.editorUI.encodeWeb('${c.path.replace(/\\/g, '\\\\')}')" title="디스코드/웹용 H.264 MP4로 인코딩">웹용 변환</button>`}
+            <button class="btn btn-sm btn-danger" onclick="window.editorUI.deleteClipEncoded('${encPath}')">삭제</button>
           </div>
         </div>
       `;

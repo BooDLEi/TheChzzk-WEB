@@ -4,17 +4,26 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self' https: wss: blob: data: 'unsafe-inline' 'unsafe-eval'; object-src 'none'; base-uri 'self';">
   <meta name="referrer" content="strict-origin-when-cross-origin">
   <script>
+    window.__MOBILE_RELEASE__ = {"webVersion": "1.8.2", "apkVersionName": "1.7.0", "apkVersionCode": 157, "webRelayUrl": ""};
     window.__FORCE_STATIC_WEB__ = true;
-    if ("serviceWorker" in navigator) {
-      navigator.serviceWorker.getRegistrations().then(function(regs) {
-        regs.forEach(function(r) { r.unregister(); });
-      }).catch(function(){});
-    }
-    if (window.caches && caches.keys) {
-      caches.keys().then(function(keys) {
-        keys.forEach(function(k) { caches.delete(k); });
-      }).catch(function(){});
-    }
+    try {
+      if (!localStorage.getItem("thechzzk_legacy_sw_cleaned_v1")) {
+        var __swDone = false;
+        if ("serviceWorker" in navigator) {
+          navigator.serviceWorker.getRegistrations().then(function(regs) {
+            regs.forEach(function(r) { r.unregister(); });
+          }).catch(function(){});
+          __swDone = true;
+        }
+        if (window.caches && caches.keys) {
+          caches.keys().then(function(keys) {
+            keys.forEach(function(k) { caches.delete(k); });
+          }).catch(function(){});
+          __swDone = true;
+        }
+        if (__swDone) localStorage.setItem("thechzzk_legacy_sw_cleaned_v1", "1");
+      }
+    } catch (e) {}
   </script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
@@ -22,25 +31,26 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="theme-color" content="#0C0F16">
   <title>더치지직 (The Chzzk) - 멀티뷰잉 & 레코더</title>
-  <link rel="icon" type="image/svg+xml" href="./static/img/favicon.svg?v=1.8.1">
-  <link rel="icon" type="image/x-icon" href="./static/favicon.ico?v=1.8.1">
-  <link rel="apple-touch-icon" sizes="180x180" href="./static/img/apple-touch-icon.png?v=1.8.1">
+  <link rel="icon" type="image/svg+xml" href="./static/img/favicon.svg?v=1.8.2">
+  <link rel="icon" type="image/x-icon" href="./static/favicon.ico?v=1.8.2">
+  <link rel="apple-touch-icon" sizes="180x180" href="./static/img/apple-touch-icon.png?v=1.8.2">
   <link rel="manifest" href="./static/manifest.json">
   <link rel="preconnect" href="https://www.youtube.com">
   <link rel="preconnect" href="https://i.ytimg.com">
   <link rel="preconnect" href="https://yt3.ggpht.com">
   <link rel="preconnect" href="https://yt3.googleusercontent.com">
-  <link rel="stylesheet" href="./static/css/style.css?v=1.8.1">
-  <link rel="stylesheet" href="./static/css/responsive.css?v=1.8.1">
-  <script src="./static/js/web_backend_polyfill.js?v=1.8.1"></script>
-  <script src="./static/js/hls.min.js?v=1.8.1"></script>
+  <link rel="stylesheet" href="./static/css/style.css?v=1.8.2">
+  <link rel="stylesheet" href="./static/css/responsive.css?v=1.8.2">
+  <script src="./static/js/yt_innertube.js?v=1.8.2"></script>
+  <script src="./static/js/web_backend_polyfill.js?v=1.8.2"></script>
+  <script src="./static/js/hls.min.js?v=1.8.2"></script>
 </head>
 <body>
 
   <!-- Top Header Navigation -->
   <header>
     <div class="logo-area" onclick="window.app.switchTab('explore')">
-      <img class="logo-icon-img" src="./static/img/logo-symbol.svg?v=1.8.1" alt="더치지직">
+      <img class="logo-icon-img" src="./static/img/logo-symbol.svg?v=1.8.2" alt="더치지직">
       <div class="logo-title">
         더치지직 <span class="logo-wordmark-en">CHZZK</span>
       </div>
@@ -632,35 +642,35 @@
     <!-- 3. Multi-Viewing Tab -->
     <section class="tab-pane" id="multiview-tab">
       <div class="multiview-container">
-        <!-- Mobile-only 1-row slim toolbar (~44px) -->
+        <!-- Mobile-only 1-row slim toolbar (48px, >=38px touch targets) -->
         <div class="mv-mobile-toolbar" id="mvMobileToolbar">
-          <button type="button" class="mv-mob-btn mv-mob-preset-btn" id="mvMobilePresetBtn" onclick="window.multiview.openMobilePresetSheet()" title="레이아웃 프리셋">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
-            <span id="mvMobilePresetLabel">상하 분할</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-          </button>
-          <div class="mv-mob-toolbar-right">
-            <button type="button" class="mv-mob-btn mv-mob-audio-btn" id="mvMobileAudioBtn" onclick="window.multiview.openMobileAudioSheet()" title="오디오 믹서">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-              <span>활성 <strong id="mvMobileActiveAudioCount">0</strong></span>
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-            </button>
-            <button type="button" class="mv-mob-icon-btn" id="mvMobileMuteAllBtn" onclick="window.multiview.muteAll()" title="전체 음소거">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
-            </button>
-            <button type="button" class="mv-mob-icon-btn" id="mvMobileLockBtn" onclick="window.multiview.setMobileTouchLock(true)" title="터치 잠금">
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </button>
-            <button type="button" class="mv-mob-add-btn" id="mvMobileAddBtn" onclick="window.multiview.addNewSlot()" title="슬롯 추가">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          <div class="mv-mob-toolbar-left">
+            <button type="button" class="mv-mob-add-btn" id="mvMobileAddBtn" onclick="window.multiview.openMobileAddStreamPicker()" title="방송 추가">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
               <span>추가</span>
+            </button>
+            <button type="button" class="mv-mob-btn mv-mob-preset-btn" id="mvMobilePresetBtn" onclick="window.multiview.openMobilePresetSheet()" title="레이아웃 프리셋">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+              <span id="mvMobilePresetLabel">상하 50:50</span>
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+            </button>
+            <button type="button" class="mv-mob-btn mv-mob-audio-btn" id="mvMobileAudioBtn" onclick="window.multiview.openMobileAudioSheet()" title="오디오 믹서">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+              <span>오디오 <strong id="mvMobileActiveAudioCount">0</strong></span>
+            </button>
+          </div>
+          <div class="mv-mob-toolbar-right">
+            <button type="button" class="mv-mob-icon-btn" id="mvMobileLockBtn" onclick="window.multiview.setMobileTouchLock(true)" title="터치 잠금" aria-label="터치 잠금">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+            </button>
+            <button type="button" class="mv-mob-icon-btn mv-mob-hide-menu-btn" id="mvMobileHideMenuBtn" onclick="window.multiview.setMobileMenuHidden(true)" title="메뉴 숨김" aria-label="메뉴 숨김">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
             </button>
           </div>
         </div>
 
-        <button type="button" class="mv-landscape-reveal-btn" id="mvLandscapeRevealBtn" onclick="window.multiview.revealLandscapeControlsTemporarily()" title="컨트롤 표시">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
-          <span>메뉴</span>
+        <button type="button" class="mv-menu-reveal-btn" id="mvMenuRevealBtn" onclick="window.multiview.setMobileMenuHidden(false)" title="메뉴 표시" aria-label="메뉴 표시">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
         </button>
 
         <div class="multiview-toolbar" id="multiviewToolbar">
@@ -798,29 +808,43 @@
           <button type="button" class="mv-mob-preset-opt" data-mob-preset="split_50" onclick="window.multiview.applyMobilePreset('split_50')">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="8" rx="1.5"/><rect x="3" y="13" width="18" height="8" rx="1.5"/></svg>
             <div class="mv-mob-preset-opt-text">
-              <strong>상하 분할 (1:1)</strong>
-              <span>2분할 균등 · 경계선 드래그 조절</span>
+              <strong id="mvPresetTitle_split_50">상하 50:50</strong>
+              <span id="mvPresetDesc_split_50">2분할 균등 · 경계선 드래그 조절</span>
             </div>
           </button>
           <button type="button" class="mv-mob-preset-opt" data-mob-preset="split_65" onclick="window.multiview.applyMobilePreset('split_65')">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="11.5" rx="1.5"/><rect x="3" y="16.5" width="18" height="4.5" rx="1.5"/></svg>
             <div class="mv-mob-preset-opt-text">
-              <strong>상단 메인 (65:35)</strong>
-              <span>메인 크게 보기 · 경계선 드래그 조절</span>
+              <strong id="mvPresetTitle_split_65">상하 65:35</strong>
+              <span id="mvPresetDesc_split_65">메인 강조 · 경계선 드래그 조절</span>
             </div>
           </button>
-          <button type="button" class="mv-mob-preset-opt" data-mob-preset="main1_sub2" onclick="window.multiview.applyMobilePreset('main1_sub2')">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="10" rx="1.5"/><rect x="3" y="15" width="8" height="6" rx="1.5"/><rect x="13" y="15" width="8" height="6" rx="1.5"/></svg>
-            <div class="mv-mob-preset-opt-text">
-              <strong>1메인 + 하단 2열</strong>
-              <span>상단 메인 1개 + 아래 2열 배치</span>
-            </div>
-          </button>
-          <button type="button" class="mv-mob-preset-opt" data-mob-preset="grid_2x2" onclick="window.multiview.applyMobilePreset('grid_2x2')">
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="grid_auto" onclick="window.multiview.applyMobilePreset('grid_auto')">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/></svg>
             <div class="mv-mob-preset-opt-text">
-              <strong>2x2 4분할</strong>
-              <span>모두 동일한 2열 격자 배치</span>
+              <strong id="mvPresetTitle_grid_auto">균등 그리드</strong>
+              <span id="mvPresetDesc_grid_auto">슬롯 수 자동 격자 배치</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="main_1" onclick="window.multiview.applyMobilePreset('main_1')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="10" rx="1.5"/><rect x="3" y="15" width="5" height="6" rx="1"/><rect x="9.5" y="15" width="5" height="6" rx="1"/><rect x="16" y="15" width="5" height="6" rx="1"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong id="mvPresetTitle_main_1">메인 1 분할</strong>
+              <span id="mvPresetDesc_main_1">메인 1개 + 나머지 서브</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="main_2" onclick="window.multiview.applyMobilePreset('main_2')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="8.25" height="10" rx="1.5"/><rect x="12.75" y="3" width="8.25" height="10" rx="1.5"/><rect x="3" y="15" width="5" height="6" rx="1"/><rect x="9.5" y="15" width="5" height="6" rx="1"/><rect x="16" y="15" width="5" height="6" rx="1"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong id="mvPresetTitle_main_2">메인 2 분할</strong>
+              <span id="mvPresetDesc_main_2">메인 2개 + 나머지 서브</span>
+            </div>
+          </button>
+          <button type="button" class="mv-mob-preset-opt" data-mob-preset="main_3" onclick="window.multiview.applyMobilePreset('main_3')">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="3" width="5.5" height="10" rx="1"/><rect x="9.25" y="3" width="5.5" height="10" rx="1"/><rect x="16" y="3" width="5.5" height="10" rx="1"/><rect x="2.5" y="15" width="8.75" height="6" rx="1"/><rect x="12.75" y="15" width="8.75" height="6" rx="1"/></svg>
+            <div class="mv-mob-preset-opt-text">
+              <strong id="mvPresetTitle_main_3">메인 3 분할</strong>
+              <span id="mvPresetDesc_main_3">메인 3개 + 나머지 서브</span>
             </div>
           </button>
           <div class="mv-menu-divider" style="margin: 6px 0;"></div>
@@ -845,11 +869,15 @@
               <span class="mv-mob-platform-pill is-chzzk">CHZZK</span>
               <input type="range" min="0" max="1" step="0.02" value="1" class="mv-mob-slider is-chzzk" id="mvMobileMasterChzzkSlider">
               <span class="mv-mob-slider-pct" id="mvMobileMasterChzzkPct">100%</span>
+              <button type="button" class="mv-mob-solo-sq is-chzzk" id="mvMobileMasterChzzkSolo" onclick="window.multiview.soloPlatformAudio('chzzk')" title="치지직만 듣기">S</button>
+              <button type="button" class="mv-mob-mute-sq is-chzzk" id="mvMobileMasterChzzkMute" onclick="window.multiview.togglePlatformMute('chzzk')" title="치지직 전체 음소거">M</button>
             </div>
             <div class="mv-mob-master-item">
               <span class="mv-mob-platform-pill is-youtube">YT</span>
               <input type="range" min="0" max="1" step="0.02" value="1" class="mv-mob-slider is-youtube" id="mvMobileMasterYtSlider">
               <span class="mv-mob-slider-pct" id="mvMobileMasterYtPct">100%</span>
+              <button type="button" class="mv-mob-solo-sq is-youtube" id="mvMobileMasterYtSolo" onclick="window.multiview.soloPlatformAudio('youtube')" title="유튜브만 듣기">S</button>
+              <button type="button" class="mv-mob-mute-sq is-youtube" id="mvMobileMasterYtMute" onclick="window.multiview.togglePlatformMute('youtube')" title="유튜브 전체 음소거">M</button>
             </div>
           </div>
         </div>
@@ -965,7 +993,7 @@
           </button>
           <button class="btn btn-sm btn-primary" id="channelMultiviewBtn" style="display: none; align-items: center; gap: 6px;">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            <span>플레이어에 추가</span>
+            <span>멀티뷰에서 열기</span>
           </button>
         </div>
       </div>
@@ -1009,7 +1037,7 @@
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-sm btn-primary" id="channelSendToMultiviewBtn" style="display: flex; align-items: center; gap: 6px;">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-              <span>플레이어로 보내기</span>
+              <span>멀티뷰에서 열기</span>
             </button>
           </div>
         </div>
@@ -1516,7 +1544,7 @@
           <div style="font-size: 13px; color: var(--text-muted); line-height: 1.6; margin-bottom: 16px;">
             프로그램 내에 저장된 북마크, 유튜브 시청 기록, 로그인 세션 쿠키, 그리고 녹화/클립 파일들을 선택적으로 정리하거나 프로그램을 초기 설치 상태로 되돌릴 수 있습니다.
           </div>
-          <div style="display: flex; flex-direction: column; gap: 12px;">
+          <div id="dataManagementList" style="display: flex; flex-direction: column; gap: 12px;">
             <!-- Reset User Data Only -->
             <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: var(--radius-sm); flex-wrap: wrap; gap: 10px;">
               <div>
@@ -1527,7 +1555,7 @@
             </div>
 
             <!-- Clear Login Session -->
-            <div style="display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: var(--radius-sm); flex-wrap: wrap; gap: 10px;">
+            <div id="resetLoginRow" style="display: flex; align-items: center; justify-content: space-between; padding: 12px 14px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: var(--radius-sm); flex-wrap: wrap; gap: 10px;">
               <div>
                 <strong style="font-size: 13.5px; color: #fff;">로그인 세션 초기화</strong>
                 <div style="font-size: 12px; color: var(--text-muted); margin-top: 2px;">저장된 네이버 로그인 쿠키(NID_AUT, NID_SES)를 삭제하고 로그아웃합니다.</div>
@@ -1563,7 +1591,7 @@
               <span>프로그램 업데이트 (GitHub 연동)</span>
             </div>
             <div style="display: flex; gap: 6px; align-items: center;">
-              <span id="updateCurrentVerBadge" style="font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">v1.7.1</span>
+              <span id="updateCurrentVerBadge" style="font-size: 11.5px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35);">v1.8.2</span>
               <button class="btn btn-sm btn-secondary" id="checkUpdateBtn" onclick="window.app.checkSystemUpdate(true)">
                 업데이트 확인
               </button>
@@ -1611,16 +1639,16 @@
           </div>
           <div class="brand-about-header">
             <div class="brand-about-badge">
-              <img src="./static/img/logo-symbol.svg?v=1.8.1" alt="더치지직" class="brand-about-logo">
+              <img src="./static/img/logo-symbol.svg?v=1.8.2" alt="더치지직" class="brand-about-logo">
             </div>
             <div class="brand-about-meta">
               <div class="brand-about-title">더치지직 <span class="logo-wordmark-en">CHZZK</span></div>
               <div class="brand-about-sub">MULTIVIEW &amp; RECORDER</div>
             </div>
           </div>
-          <div style="font-size: 13px; line-height: 1.8; color: var(--text-muted);">
+          <div id="programInfoDetails" style="font-size: 13px; line-height: 1.8; color: var(--text-muted);">
             <div><strong>프로그램명:</strong> 더치지직 (The Chzzk Multi Studio & Recorder)</div>
-            <div><strong>현재 버전:</strong> <span id="infoVersionText">v1.7.1</span></div>
+            <div><strong>현재 버전:</strong> <span id="infoVersionText">v1.8.2</span></div>
             <div><strong>GitHub 저장소:</strong> <a href="https://github.com/BooDLEi/TheChzzk" target="_blank" style="color: #38bdf8; text-decoration: underline;">https://github.com/BooDLEi/TheChzzk.git</a></div>
             <div><strong>플랫폼:</strong> 네이버 치지직 & 유튜브 무광고 멀티뷰 통합 스튜디오</div>
             <div><strong>엔진:</strong> FastAPI + PyWebView + HLS.js + yt-dlp + FFmpeg Concat Remux</div>
@@ -1919,13 +1947,13 @@
   <div id="liveNotificationContainer" class="live-notification-container"></div>
 
   <!-- Scripts -->
-  <script src="./static/js/multiview.js?v=1.8.1"></script>
-  <script src="./static/js/mobile_shortform.js?v=1.8.1"></script>
-  <script src="./static/js/channel_ui.js?v=1.8.1"></script>
-  <script src="./static/js/clips_ui.js?v=1.8.1"></script>
-  <script src="./static/js/recorder_ui.js?v=1.8.1"></script>
-  <script src="./static/js/editor_ui.js?v=1.8.1"></script>
-  <script src="./static/js/youtube_ui.js?v=1.8.1"></script>
-  <script src="./static/js/app.js?v=1.8.1"></script>
+  <script src="./static/js/multiview.js?v=1.8.2"></script>
+  <script src="./static/js/mobile_shortform.js?v=1.8.2"></script>
+  <script src="./static/js/channel_ui.js?v=1.8.2"></script>
+  <script src="./static/js/clips_ui.js?v=1.8.2"></script>
+  <script src="./static/js/recorder_ui.js?v=1.8.2"></script>
+  <script src="./static/js/editor_ui.js?v=1.8.2"></script>
+  <script src="./static/js/youtube_ui.js?v=1.8.2"></script>
+  <script src="./static/js/app.js?v=1.8.2"></script>
 </body>
 </html>
